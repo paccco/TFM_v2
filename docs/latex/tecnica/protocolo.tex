@@ -1,6 +1,6 @@
 \chapter{Protocolo}
 
-Este capítulo explica lo implementado del protocolo: las peticiones del comprador, los turnos con los agentes de las partes y el cierre con \texttt{SESSION\_CLOSE}. El mensaje \texttt{AGREEMENT\_HELD} está pendiente de implementar.
+Este capítulo explica lo implementado del protocolo: las peticiones del comprador, los turnos con los agentes de las partes, el aviso del acuerdo provisional con \texttt{AGREEMENT\_HELD} y el cierre con \texttt{SESSION\_CLOSE}.
 
 \section{Peticiones del comprador}
 
@@ -109,6 +109,24 @@ Por la misma razón, un agente hecho con el SDK envía el entero 10 como 10.0. E
 \subsection{Cabeceras y métodos}
 
 El cliente llama a \texttt{SendMessage}, \texttt{GetTask} y \texttt{CancelTask} por JSON-RPC, con las cabeceras \texttt{A2A-Extensions: urn:tfm:negociacion:v1} y \texttt{A2A-Version: 1.0}. Sin la segunda, un servidor hecho con el SDK supone la versión 0.3 del protocolo. No sigue redirecciones: la URL que llama es la de la AgentCard, ya comprobada contra los orígenes permitidos (D-129, D-131).
+
+\section{\texttt{AGREEMENT\_HELD}}
+
+Cuando un \texttt{ACCEPT} deja la sesión en \texttt{HELD}, el orquestador avisa a las dos partes del acuerdo provisional y de hasta cuándo se reserva (CU-05, D-85). El vendedor sabe así que debe reservar, y el comprador, que hubo acuerdo aunque el \texttt{ACCEPT} lo emitiera el vendedor. Se envía igual que \texttt{SESSION\_CLOSE} (sección siguiente): un \texttt{messageId} nuevo que no se guarda, \texttt{returnImmediately = true}, un solo intento por parte y la respuesta sin validar. Las dos partes tienen siempre \texttt{contextId}, porque el \texttt{ACCEPT} solo es válido en un turno $\geq 2$. El \texttt{turn} del sobre es el del \texttt{ACCEPT}.
+
+\begin{verbatim}
+metadata["urn:tfm:negociacion:v1"]:
+  { "sessionId": "...", "turn": 3,
+    "type": "AGREEMENT_HELD", "sender": "ORCHESTRATOR" }
+
+Part data:
+  { "heldOffer": { "productId": "p1", "unit": "kg", ... },
+    "heldUntil": "2026-11-25T10:30:00.123456Z" }
+\end{verbatim}
+
+El cuerpo lleva solo la oferta acordada y la caducidad de la reserva (AC-05-03). \texttt{heldUntil} es el instante guardado al entrar en \texttt{HELD}, calculado con el reloj de PostgreSQL (D-86). Se escribe en UTC, con sufijo \texttt{Z} y microsegundos.
+
+Un envío que falla no cambia nada de la sesión (D-85). Si falla el envío a un vendedor, este no sabe que debe reservar; está anotado como pregunta abierta en \texttt{maquina-estados.md}, para cuando se diseñen los agentes.
 
 \section{\texttt{SESSION\_CLOSE}}
 
