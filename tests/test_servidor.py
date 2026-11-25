@@ -340,3 +340,35 @@ def test_d_63_un_fallo_al_comprobar_una_sesion_no_para_las_demas(
                 break
             time.sleep(0.1)
     assert estados == ["CLOSED", "CREATED"]
+
+
+def test_cu_05_tras_entrar_en_held_la_misma_instancia_envia_agreement_held(
+    dsn: str, orquestador: str, agentes: ServidorHttp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Disparador de CU-05: la negociación deja la sesión en `HELD` y no se cierra."""
+
+    async def hasta_held(entorno: Entorno, session_id: str) -> None:
+        with psycopg.connect(dsn) as c:
+            c.execute(
+                """
+                UPDATE sesiones
+                SET estado = 'HELD', subestado = NULL, turn = 3, oferta_acordada = '{}',
+                    held_until = clock_timestamp() + interval '1 hour',
+                    envios_agreement = %s::jsonb
+                WHERE session_id = %s
+                """,
+                (f'{{"{COMPRADOR}": "PENDIENTE", "v1": "PENDIENTE"}}', session_id),
+            )
+
+    monkeypatch.setattr(servidor, "negociar", hasta_held)
+    agentes.rpc = Agente(dsn, {3: [TRABAJANDO]})
+    enviar(orquestador, open_round(config(agentes)))
+    with psycopg.connect(dsn) as c:
+        for _ in range(50):
+            envios = c.execute("SELECT tipo, resultado FROM envios_control").fetchall()
+            if len(envios) == 2:
+                break
+            time.sleep(0.1)
+        [fila] = c.execute("SELECT estado, instancia FROM sesiones").fetchall()
+    assert envios == [("AGREEMENT_HELD", "ENVIADO")] * 2
+    assert fila == ("HELD", None)
