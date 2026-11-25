@@ -26,7 +26,6 @@ from orquestador.peticiones import (
     Origen,
     PeticionValidada,
     origen,
-    validar_peticion,
 )
 
 ORCHESTRATOR = "ORCHESTRATOR"
@@ -60,12 +59,12 @@ class _PeticionCambiada(Exception):
 
 
 async def recibir_peticion(
-    entorno: Entorno, mensaje: Message, extensiones: set[str], identidad: str
+    entorno: Entorno, mensaje: Message, validada: PeticionValidada, identidad: str
 ) -> Recepcion:
-    """Valida y escribe el rechazo o la aceptación (CU-04, pasos 3 a 6, flujos 3a a 5a)."""
-    validada = validar_peticion(mensaje, extensiones, identidad, entorno.origenes)
+    """Escribe el rechazo o la aceptación de una petición ya validada (CU-04, pasos 3 a 6,
+    flujos 3a a 5a)."""
     if validada.fallos:
-        task = await _rechazar(entorno, mensaje, validada, identidad)
+        task = await rechazar(entorno, mensaje, validada, identidad)
         return Recepcion(task, [])
     while True:
         try:
@@ -77,10 +76,16 @@ async def recibir_peticion(
             # Flujo 6c, D-67: un identificador generado ya existe; se genera otro.
 
 
-async def _rechazar(
-    entorno: Entorno, mensaje: Message, validada: PeticionValidada, identidad: str
+async def rechazar(
+    entorno: Entorno,
+    mensaje: Message,
+    validada: PeticionValidada,
+    identidad: str,
+    request_id: str | None = None,
+    ronda: int | None = None,
 ) -> Task:
-    """Flujos 1a y 3a a 5a: Task en `TASK_STATE_REJECTED` y entrada, sin más cambios (D-89, D-97)."""
+    """Flujos 1a y 3a a 5a de CU-04 y CU-06: Task en `TASK_STATE_REJECTED` y entrada, sin más
+    cambios (D-89, D-97, D-110). `request_id` y `ronda`, solo en `RESOLVE_HOLDS` (D-118)."""
     task_id = str(uuid4())
     codigos = [f.code for f in validada.fallos]
     rechazos = [{"code": f.code, "field": f.field} for f in validada.fallos]
@@ -88,19 +93,19 @@ async def _rechazar(
         message_id=str(uuid4()),
         role=Role.ROLE_AGENT,
         extensions=[URI_EXTENSION],
-        parts=[_parte_resultado({"rejections": rechazos})],
+        parts=[parte_resultado({"rejections": rechazos})],
     )
     # D-106: sin un `type` de petición válido no hay valor que poner en el sobre.
     if validada.tipo is not None:
-        ParseDict({URI_EXTENSION: _sobre(validada.tipo)}, aviso.metadata)
+        ParseDict({URI_EXTENSION: sobre(validada.tipo)}, aviso.metadata)
     task = Task(
         id=task_id,
         context_id=str(uuid4()),
         status=TaskStatus(state=TaskState.TASK_STATE_REJECTED, message=aviso),
     )
     async with await conectar(entorno.dsn) as c:
-        await _insertar_task(c, task, identidad)
-        await _anotar_entrada(
+        await insertar_task(c, task, identidad)
+        await anotar_entrada(
             c,
             validada,
             identidad,
@@ -108,6 +113,8 @@ async def _rechazar(
             task_id,
             "RECHAZADA",
             codigos,
+            request_id,
+            ronda,
         )
     return task
 
@@ -159,8 +166,8 @@ async def _aceptar(
                 " WHERE session_id = %s",
                 (session_id,),
             )
-        await _insertar_task(c, task, identidad)
-        await _anotar_entrada(
+        await insertar_task(c, task, identidad)
+        await anotar_entrada(
             c,
             validada,
             identidad,
@@ -340,12 +347,12 @@ async def _completar_task(
         artifact_id=str(uuid4()),
         extensions=[URI_EXTENSION],
         parts=[
-            _parte_resultado(
+            parte_resultado(
                 {"requestId": request_id, "round": ronda, "sessions": sesiones}
             )
         ],
     )
-    ParseDict({URI_EXTENSION: _sobre(OPEN_ROUND)}, artefacto.metadata)
+    ParseDict({URI_EXTENSION: sobre(OPEN_ROUND)}, artefacto.metadata)
 
     cursor = await c.execute("SELECT datos FROM tareas WHERE task_id = %s", (task_id,))
     fila = await cursor.fetchone()
@@ -359,18 +366,18 @@ async def _completar_task(
     )
 
 
-def _sobre(tipo: str) -> dict[str, str]:
+def sobre(tipo: str) -> dict[str, str]:
     """D-104: sobre del resultado, sin `sessionId` ni `turn`."""
     return {"type": tipo, "sender": ORCHESTRATOR}
 
 
-def _parte_resultado(datos: dict[str, Any]) -> Part:
+def parte_resultado(datos: dict[str, Any]) -> Part:
     valor = Value()
     ParseDict(datos, valor)
     return Part(data=valor, media_type=MEDIA_RESULTADO)
 
 
-async def _insertar_task(
+async def insertar_task(
     c: psycopg.AsyncConnection[Any], task: Task, identidad: str
 ) -> None:
     await c.execute(
@@ -379,7 +386,7 @@ async def _insertar_task(
     )
 
 
-async def _anotar_entrada(
+async def anotar_entrada(
     c: psycopg.AsyncConnection[Any],
     validada: PeticionValidada,
     identidad: str,

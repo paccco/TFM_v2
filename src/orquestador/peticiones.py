@@ -126,7 +126,7 @@ def validar_peticion(
         return PeticionValidada(
             tipo,
             sender,
-            sorted(fallos, key=_clave_de_ruta),
+            sorted(fallos, key=clave_de_ruta),
             request_id=request_id,
             confirm=confirm,
             release=release,
@@ -134,7 +134,7 @@ def validar_peticion(
     sesiones: list[SesionPedida] = []
     if tipo == OPEN_ROUND:
         sesiones = _validar_cuerpo(cuerpo, sender, origenes, fallos)
-    return PeticionValidada(tipo, sender, sorted(fallos, key=_clave_de_ruta), sesiones)
+    return PeticionValidada(tipo, sender, sorted(fallos, key=clave_de_ruta), sesiones)
 
 
 def _tiene_forma_de_peticion(
@@ -151,7 +151,7 @@ def _tiene_forma_de_peticion(
     )
 
 
-def _clave_de_ruta(fallo: Fallo) -> tuple[tuple[int, int, str], ...]:
+def clave_de_ruta(fallo: Fallo) -> tuple[tuple[int, int, str], ...]:
     """Orden por ruta (D-101), con los índices como números: 2 va antes que 10."""
     return tuple(
         (0, int(parte), "") if parte.isdigit() else (1, 0, parte)

@@ -449,19 +449,26 @@ def _pendientes(s: _Sesion) -> dict[str, str]:
     return {p: PENDIENTE for p in s._ids()}
 
 
-async def _a_closing(
-    c: psycopg.AsyncConnection[Any], s: _Sesion, resultado: dict[str, Any]
-) -> None:
-    """Entrada en `CLOSING` con el resultado y `lastOffers` (D-82) y `SESSION_CLOSE` pendiente."""
+async def ultimas_ofertas(
+    c: psycopg.AsyncConnection[Any], session_id: str
+) -> list[dict[str, Any]]:
+    """`lastOffers` (D-82): la última oferta aceptada de cada parte, por `partyId`."""
     cursor = await c.execute(
         """
         SELECT DISTINCT ON (emisor) emisor, oferta FROM actos_aceptados
         WHERE session_id = %s AND oferta IS NOT NULL
         ORDER BY emisor, turn DESC
         """,
-        (s.session_id,),
+        (session_id,),
     )
-    ofertas = [{"partyId": e, "offer": o} for e, o in await cursor.fetchall()]
+    return [{"partyId": e, "offer": o} for e, o in await cursor.fetchall()]
+
+
+async def _a_closing(
+    c: psycopg.AsyncConnection[Any], s: _Sesion, resultado: dict[str, Any]
+) -> None:
+    """Entrada en `CLOSING` con el resultado y `lastOffers` (D-82) y `SESSION_CLOSE` pendiente."""
+    ofertas = await ultimas_ofertas(c, s.session_id)
     if ofertas:
         resultado["lastOffers"] = ofertas
     await c.execute(

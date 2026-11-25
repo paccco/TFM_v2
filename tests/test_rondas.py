@@ -20,6 +20,7 @@ from orquestador.peticiones import (
     MEDIA_RESULTADO,
     URI_EXTENSION,
     origen,
+    validar_peticion,
 )
 from orquestador.rondas import Entorno, comprobar_sesion, recibir_peticion
 from tests.conftest import RUTA_AGENTE, ServidorHttp
@@ -74,7 +75,8 @@ def mensaje(
 
 
 def recibir(ent: Entorno, m: Message, identidad: str = COMPRADOR) -> rondas.Recepcion:
-    return asyncio.run(recibir_peticion(ent, m, {URI_EXTENSION}, identidad))
+    validada = validar_peticion(m, {URI_EXTENSION}, identidad, ent.origenes)
+    return asyncio.run(recibir_peticion(ent, m, validada, identidad))
 
 
 def filas(dsn: str, sql: str) -> list[tuple[Any, ...]]:
@@ -512,7 +514,14 @@ def test_duplicado_aceptado_termina_en_error_sin_escribir(
 
     async def segundo() -> None:
         await asyncio.wait_for(
-            recibir_peticion(ent, mensaje(config(agentes)), {URI_EXTENSION}, COMPRADOR),
+            recibir_peticion(
+                ent,
+                mensaje(config(agentes)),
+                validar_peticion(
+                    mensaje(config(agentes)), {URI_EXTENSION}, COMPRADOR, ent.origenes
+                ),
+                COMPRADOR,
+            ),
             timeout=5,
         )
 

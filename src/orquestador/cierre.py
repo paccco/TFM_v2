@@ -28,6 +28,7 @@ SESSION_CLOSE = "SESSION_CLOSE"
 AGREEMENT_HELD = "AGREEMENT_HELD"
 ENVIADO = "ENVIADO"
 FALLIDO = "FALLIDO"
+DESCARTADO = "DESCARTADO"  # D-95: sin enviar, porque la sesión salió de `HELD`
 # AC-02-03: campos de `SESSION_CLOSE` según el `outcome`. El `reason` de un `WITHDRAW` no viaja.
 CAMPOS = {
     "AGREEMENT": ("agreedOffer",),
