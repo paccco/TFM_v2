@@ -1,6 +1,6 @@
 \chapter{Máquina de estados}
 
-Este capítulo explica los estados por los que pasa una sesión y lo que se guarda en cada uno. La definición completa está en \texttt{docs/contexto/maquina-estados.md}. Aquí solo se describe lo implementado: la apertura (CU-04) y los turnos (CU-01 y CU-03).
+Este capítulo explica los estados por los que pasa una sesión y lo que se guarda en cada uno. La definición completa está en \texttt{docs/contexto/maquina-estados.md}. Aquí solo se describe lo implementado: la apertura (CU-04), los turnos (CU-01 y CU-03), el aviso del acuerdo provisional (CU-05) y el cierre (CU-02).
 
 \section{Estados de la sesión}
 
@@ -33,7 +33,7 @@ Este capítulo explica los estados por los que pasa una sesión y lo que se guar
   \texttt{CLOSED} & \texttt{SESSION\_CLOSE} se ha enviado o intentado a las dos partes. Es final, y el resultado no cambia (D-49). \\
 \end{tabular}
 
-La salida de \texttt{HELD} y el envío de \texttt{AGREEMENT\_HELD} están pendientes de implementar. Por ahora, una sesión en \texttt{HELD} se queda ahí, con ese envío marcado como \texttt{PENDIENTE}.
+La salida de \texttt{HELD} está pendiente de implementar: \texttt{RESOLVE\_HOLDS} (\texttt{feature/resolver-acuerdos}) y la caducidad del plazo (\texttt{feature/caducidad-plazo}). Por ahora, una sesión en \texttt{HELD} se queda ahí después de avisar a las partes.
 
 \section{Subestados del turno}
 
@@ -60,6 +60,19 @@ Solo se guardan los puntos en los que el orquestador espera a la red. La validac
 
 En esta versión, \texttt{maxRetries} es siempre 0, así que el primer fallo agota los reintentos y aborta la sesión. El reintento con \texttt{attempt + 1} y \texttt{retryReason} está pendiente de implementar (\texttt{feature/reintentos-aborto}).
 
+\section{Acuerdo provisional}
+
+En \texttt{HELD}, el registro de sesión guarda la oferta acordada, \texttt{heldUntil} y el estado del envío de \texttt{AGREEMENT\_HELD} a cada parte: \texttt{PENDIENTE}, \texttt{ENVIADO} o \texttt{FALLIDO} (D-85, D-86). La sesión no tiene turno ni Task en curso, así que solo necesita el arrendamiento mientras quedan envíos pendientes.
+
+Los envíos siguen las mismas reglas que los de \texttt{SESSION\_CLOSE} (sección siguiente): cada marca va en su propia transacción, con su entrada en el registro de envíos de control. Hay dos diferencias (CU-05):
+
+\begin{itemize}
+  \item Ningún envío cambia el estado: la sesión sigue en \texttt{HELD} con la misma oferta acordada y el mismo \texttt{heldUntil}, también si fallan los dos (AC-05-11).
+  \item La transacción que marca el último envío pendiente libera el arrendamiento: deja vacíos la instancia y su vencimiento (D-108, AC-05-12).
+\end{itemize}
+
+Antes de enviar, la misma escritura que renueva el arrendamiento comprueba con el reloj de PostgreSQL si \texttt{heldUntil} ha vencido (D-107). Si ha vencido, no se envía nada: los envíos siguen como \texttt{PENDIENTE} y la instancia suelta el arrendamiento. Es provisional: cuando se implemente la caducidad (CU-07, \texttt{feature/caducidad-plazo}), la misma instancia pasará la sesión a \texttt{CLOSING} con \texttt{RELEASED} sin soltarlo.
+
 \section{Cierre}
 
 En \texttt{CLOSING}, el registro de sesión guarda el estado del envío de \texttt{SESSION\_CLOSE} a cada parte: \texttt{PENDIENTE}, \texttt{ENVIADO} o \texttt{FALLIDO}. Cada marca se escribe en su propia transacción, junto con su entrada en el registro de envíos de control (D-70). La transacción que marca el último envío pendiente pasa la sesión a \texttt{CLOSED} (CU-02). Si los dos envíos fallan, la sesión también llega a \texttt{CLOSED}, con el mismo resultado.
@@ -72,11 +85,11 @@ En \texttt{CLOSING}, el registro de sesión guarda el estado del envío de \text
   \texttt{actos\_aceptados} & Un acto por turno resuelto: \texttt{turn}, emisor, tipo, oferta o \texttt{reason}, \texttt{taskId} e instante. Solo se añade. \\
   \texttt{fallos} & Un fallo por fila: \texttt{turn}, \texttt{attempt}, \texttt{taskId} si lo hay, \texttt{code}, \texttt{field} e instante. Solo se añade. \\
   \texttt{coerciones} & Creada y vacía: solo se llena en modo tolerante, que aún no está implementado. \\
-  \texttt{envios\_control} & Un envío de \texttt{SESSION\_CLOSE} por fila: parte, \texttt{turn}, instante, resultado y, según el caso, \texttt{taskId} y estado de la Task, si llegó un Message, o el código del fallo (D-70). Solo se añade. \\
+  \texttt{envios\_control} & Un envío de \texttt{AGREEMENT\_HELD} o \texttt{SESSION\_CLOSE} por fila: tipo, parte, \texttt{turn}, instante, resultado y, según el caso, \texttt{taskId} y estado de la Task, si llegó un Message, o el código del fallo (D-70). Solo se añade. \\
 \end{tabular}
 
 Cada transición escribe el registro de sesión y sus filas de registro en una sola transacción (D-63, D-69). Todos los instantes los da el reloj de PostgreSQL.
 
 \section{Concurrencia}
 
-Una instancia solo trabaja con una sesión si tiene su arrendamiento (D-63, D-65). Lo renueva al tomar la sesión, en cada sondeo y en cada transición. Cada escritura exige que la versión del registro y la instancia sean las que leyó. Si otra instancia ha escrito antes, la escritura no afecta a ninguna fila y la instancia abandona la sesión sin escribir nada más.
+Una instancia solo trabaja con una sesión si tiene su arrendamiento (D-63, D-65). Lo renueva al tomar la sesión, en cada sondeo y en cada transición, y lo libera al marcar el último envío de \texttt{AGREEMENT\_HELD}. Cada escritura exige que la versión del registro y la instancia sean las que leyó. Si otra instancia ha escrito antes, la escritura no afecta a ninguna fila y la instancia abandona la sesión sin escribir nada más.

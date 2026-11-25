@@ -57,6 +57,17 @@ Un error A2A en \texttt{GetTask} distinto de \texttt{TaskNotFoundError} no está
 
 Un agente hecho con \texttt{a2a-sdk} que publica la Task sin estado la deja en \texttt{TASK\_STATE\_UNSPECIFIED}. Cuenta como estado desconocido: \texttt{TASK\_INTERRUPTED}. El agente debe publicarla en \texttt{TASK\_STATE\_SUBMITTED}.
 
+\section{Acuerdo provisional}
+
+Si la negociación deja la sesión en \texttt{HELD}, la misma tarea avisa a las partes con el arrendamiento que ya tiene (CU-05):
+
+\begin{enumerate}
+  \item Renueva el arrendamiento y comprueba que \texttt{heldUntil} no ha vencido; lee la oferta acordada, el \texttt{turn}, los \texttt{contextId} y qué envíos siguen pendientes (AC-05-13).
+  \item Lanza a la vez un \texttt{SendMessage} con \texttt{AGREEMENT\_HELD} a cada parte pendiente, con un solo intento (D-85).
+  \item Según llega cada respuesta, escribe la marca y su entrada en el registro de envíos de control, como en el cierre.
+  \item La escritura que marca el último envío pendiente libera el arrendamiento (D-108). La sesión sigue en \texttt{HELD}.
+\end{enumerate}
+
 \section{Cierre}
 
 Si la negociación deja la sesión en \texttt{CLOSING}, la misma tarea la cierra con el arrendamiento que ya tiene (CU-02):
@@ -73,6 +84,6 @@ Un envío que falla, o un fallo al escribir su marca, no corta el otro. Si otra 
 \section{Pendiente}
 
 \begin{itemize}
-  \item Retomar una sesión de una instancia caída (\texttt{feature/recuperacion}). Lo que se guarda ya lo permite: en \texttt{READY} se reenvía el mismo \texttt{messageId}; en \texttt{AWAITING\_TASK} se sigue sondeando la misma Task con el tiempo que le queda, y en \texttt{CLOSING} solo se envía a las partes que siguen pendientes.
-  \item Enviar \texttt{AGREEMENT\_HELD} (\texttt{feature/agreement-held}).
+  \item Retomar una sesión de una instancia caída (\texttt{feature/recuperacion}). Lo que se guarda ya lo permite: en \texttt{READY} se reenvía el mismo \texttt{messageId}; en \texttt{AWAITING\_TASK} se sigue sondeando la misma Task con el tiempo que le queda, y en \texttt{HELD} y \texttt{CLOSING} solo se envía a las partes que siguen pendientes.
+  \item Sacar la sesión de \texttt{HELD}: \texttt{RESOLVE\_HOLDS} (\texttt{feature/resolver-acuerdos}) y caducidad del plazo (\texttt{feature/caducidad-plazo}).
 \end{itemize}
