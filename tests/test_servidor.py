@@ -13,6 +13,8 @@ from orquestador.peticiones import MEDIA_PETICION, URI_EXTENSION, origen
 from orquestador.rondas import Entorno
 from orquestador.servidor import crear_app, leer_origenes, leer_tokens
 from tests.conftest import ServidorHttp, levantar
+from tests.test_cierre import AgenteCierre
+from tests.test_resolucion import sembrar as sembrar_held
 from tests.test_turnos import TRABAJANDO, Agente, acto
 
 COMPRADOR = "comprador-1"
@@ -372,3 +374,46 @@ def test_cu_05_tras_entrar_en_held_la_misma_instancia_envia_agreement_held(
         [fila] = c.execute("SELECT estado, instancia FROM sesiones").fetchall()
     assert envios == [("AGREEMENT_HELD", "ENVIADO")] * 2
     assert fila == ("HELD", None)
+
+
+def test_ac_06_21_tras_resolver_la_misma_instancia_cierra_las_sesiones(
+    dsn: str, orquestador: str, agentes: ServidorHttp
+) -> None:
+    """AC-06-21 (misma instancia), D-115: toma el arrendamiento liberado y lanza CU-02."""
+    _, request_id, [s0, s1] = sembrar_held(dsn, agentes)
+    agentes.rpc = AgenteCierre(dsn)
+    task = enviar(
+        orquestador,
+        {
+            "message": {
+                "messageId": "r1",
+                "role": "ROLE_USER",
+                "extensions": [URI_EXTENSION],
+                "metadata": {
+                    URI_EXTENSION: {"type": "RESOLVE_HOLDS", "sender": COMPRADOR}
+                },
+                "parts": [
+                    {
+                        "data": {
+                            "requestId": request_id,
+                            "confirm": [s0],
+                            "release": [s1],
+                        },
+                        "mediaType": MEDIA_PETICION,
+                    }
+                ],
+            }
+        },
+    )
+    assert task["status"]["state"] == "TASK_STATE_COMPLETED"
+    with psycopg.connect(dsn) as c:
+        for _ in range(50):
+            filas = c.execute(
+                "SELECT estado, instancia FROM sesiones ORDER BY item_id"
+            ).fetchall()
+            if filas == [("CLOSED", "instancia-a")] * 2:
+                break
+            time.sleep(0.1)
+        envios = c.execute("SELECT tipo, resultado FROM envios_control").fetchall()
+    assert filas == [("CLOSED", "instancia-a")] * 2
+    assert envios == [("SESSION_CLOSE", "ENVIADO")] * 4

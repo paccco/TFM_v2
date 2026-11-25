@@ -5,7 +5,7 @@ en una transacción (D-63, D-97) y `comprobar_sesion` saca cada sesión de `CREA
 """
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
@@ -52,6 +52,7 @@ class Recepcion:
 
     task: Task
     sesiones: list[str]
+    cerrar: list[str] = field(default_factory=list)  # RESOLVE_HOLDS (D-115)
 
 
 class _PeticionCambiada(Exception):
