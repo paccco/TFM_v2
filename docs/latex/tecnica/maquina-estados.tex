@@ -1,6 +1,6 @@
 \chapter{Máquina de estados}
 
-Este capítulo explica los estados por los que pasa una sesión y lo que se guarda en cada uno. La definición completa está en \texttt{docs/contexto/maquina-estados.md}. Aquí solo se describe lo implementado: la apertura (CU-04), los turnos (CU-01 y CU-03), el aviso del acuerdo provisional (CU-05) y el cierre (CU-02).
+Este capítulo explica los estados por los que pasa una sesión y lo que se guarda en cada uno. La definición completa está en \texttt{docs/contexto/maquina-estados.md}. Aquí solo se describe lo implementado: la apertura (CU-04), los turnos (CU-01 y CU-03), el aviso del acuerdo provisional (CU-05), su resolución por el comprador (CU-06) y el cierre (CU-02).
 
 \section{Estados de la sesión}
 
@@ -13,11 +13,13 @@ Este capítulo explica los estados por los que pasa una sesión y lo que se guar
                | AgentCards válidas
                v
      +--> NEGOTIATING -- ACCEPT --> HELD
-     |       |    |
-     +-------+    | WITHDRAW, COUNTEROFFER del último
-   PROPOSE o      | turno o primer fallo
-   COUNTEROFFER   v
-   (turn + 1)  CLOSING
+     |       |    |                   |
+     +-------+    | WITHDRAW,         | RESOLVE_HOLDS
+   PROPOSE o      | COUNTEROFFER del  | (confirm o release)
+   COUNTEROFFER   | último turno o    |
+   (turn + 1)     | primer fallo      |
+                  v                   |
+               CLOSING <--------------+
                   | SESSION_CLOSE enviado o fallido
                   v
                CLOSED (final)
@@ -33,7 +35,7 @@ Este capítulo explica los estados por los que pasa una sesión y lo que se guar
   \texttt{CLOSED} & \texttt{SESSION\_CLOSE} se ha enviado o intentado a las dos partes. Es final, y el resultado no cambia (D-49). \\
 \end{tabular}
 
-La salida de \texttt{HELD} está pendiente de implementar: \texttt{RESOLVE\_HOLDS} (\texttt{feature/resolver-acuerdos}) y la caducidad del plazo (\texttt{feature/caducidad-plazo}). Por ahora, una sesión en \texttt{HELD} se queda ahí después de avisar a las partes.
+Una sesión sale de \texttt{HELD} cuando el comprador la resuelve con \texttt{RESOLVE\_HOLDS} (CU-06, sección «Resolución del acuerdo»). La otra salida, la caducidad del plazo, está pendiente de implementar (\texttt{feature/caducidad-plazo}). Mientras tanto, una sesión cuyo \texttt{heldUntil} vence se queda en \texttt{HELD}.
 
 \section{Subestados del turno}
 
@@ -62,7 +64,7 @@ En esta versión, \texttt{maxRetries} es siempre 0, así que el primer fallo ago
 
 \section{Acuerdo provisional}
 
-En \texttt{HELD}, el registro de sesión guarda la oferta acordada, \texttt{heldUntil} y el estado del envío de \texttt{AGREEMENT\_HELD} a cada parte: \texttt{PENDIENTE}, \texttt{ENVIADO} o \texttt{FALLIDO} (D-85, D-86). La sesión no tiene turno ni Task en curso, así que solo necesita el arrendamiento mientras quedan envíos pendientes.
+En \texttt{HELD}, el registro de sesión guarda la oferta acordada, \texttt{heldUntil} y el estado del envío de \texttt{AGREEMENT\_HELD} a cada parte: \texttt{PENDIENTE}, \texttt{ENVIADO}, \texttt{FALLIDO} o \texttt{DESCARTADO} (D-85, D-86, D-95). La sesión no tiene turno ni Task en curso, así que solo necesita el arrendamiento mientras quedan envíos pendientes.
 
 Los envíos siguen las mismas reglas que los de \texttt{SESSION\_CLOSE} (sección siguiente): cada marca va en su propia transacción, con su entrada en el registro de envíos de control. Hay dos diferencias (CU-05):
 
@@ -72,6 +74,24 @@ Los envíos siguen las mismas reglas que los de \texttt{SESSION\_CLOSE} (secció
 \end{itemize}
 
 Antes de enviar, la misma escritura que renueva el arrendamiento comprueba con el reloj de PostgreSQL si \texttt{heldUntil} ha vencido (D-107). Si ha vencido, no se envía nada: los envíos siguen como \texttt{PENDIENTE} y la instancia suelta el arrendamiento. Es provisional: cuando se implemente la caducidad (CU-07, \texttt{feature/caducidad-plazo}), la misma instancia pasará la sesión a \texttt{CLOSING} con \texttt{RELEASED} sin soltarlo.
+
+\section{Resolución del acuerdo}
+
+Un \texttt{RESOLVE\_HOLDS} aceptado pasa a \texttt{CLOSING} todas las sesiones de sus dos listas a la vez (D-77, D-88):
+
+\begin{tabular}{p{2.5cm}p{11cm}}
+  \textbf{Lista} & \textbf{Resultado} \\
+  \texttt{confirm} & \texttt{outcome = AGREEMENT} y \texttt{agreedOffer}, la oferta acordada. \\
+  \texttt{release} & \texttt{outcome = RELEASED}, \texttt{releaseReason = BUYER\_DECISION} y \texttt{lastOffers}, si alguna parte ofertó (D-82). \\
+\end{tabular}
+
+En cada sesión resuelta, los envíos de \texttt{AGREEMENT\_HELD} que seguían en \texttt{PENDIENTE} pasan a \texttt{DESCARTADO} y ya no se hacen, porque \texttt{SESSION\_CLOSE} trae el resultado final (D-95). Los dos envíos de \texttt{SESSION\_CLOSE} quedan en \texttt{PENDIENTE} y el arrendamiento queda libre (AC-06-04).
+
+Las sesiones, la Task de la petición y la entrada del registro de peticiones se escriben en una sola transacción. Si falla cualquier escritura, no se aplica nada (AC-06-03). Las sesiones de la petición que no aparecen en ninguna lista no cambian.
+
+Antes de escribir se comprueba cada sesión de las listas. Tiene que pertenecer a la petición, estar en \texttt{HELD} y tener \texttt{heldUntil} sin vencer según el reloj de PostgreSQL (D-111). Basta con que falle una para rechazar la petición entera, y entonces no cambia ninguna sesión. Una sesión con el plazo vencido sigue en \texttt{HELD}: el rechazo no aplica la caducidad.
+
+Tras confirmar la transacción, la misma instancia toma el arrendamiento de cada sesión resuelta y envía \texttt{SESSION\_CLOSE} como en cualquier otro cierre (D-115). Si otra instancia se le adelanta, no hace nada.
 
 \section{Cierre}
 
@@ -93,3 +113,5 @@ Cada transición escribe el registro de sesión y sus filas de registro en una s
 \section{Concurrencia}
 
 Una instancia solo trabaja con una sesión si tiene su arrendamiento (D-63, D-65). Lo renueva al tomar la sesión, en cada sondeo y en cada transición, y lo libera al marcar el último envío de \texttt{AGREEMENT\_HELD}. Cada escritura exige que la versión del registro y la instancia sean las que leyó. Si otra instancia ha escrito antes, la escritura no afecta a ninguna fila y la instancia abandona la sesión sin escribir nada más.
+
+\texttt{RESOLVE\_HOLDS} es la excepción: no necesita el arrendamiento, porque la decisión llega del comprador y no de un trabajo en curso de la sesión (D-96). Escribe cada sesión con la condición de que su versión sea la que leyó, siga en \texttt{HELD} y su plazo no haya vencido. Si alguna escritura no afecta a ninguna fila, descarta la transacción entera, vuelve a leer y vuelve a evaluar la petición. Una instancia que estuviera enviando \texttt{AGREEMENT\_HELD} a esa sesión ve rechazada su siguiente escritura y abandona el envío.

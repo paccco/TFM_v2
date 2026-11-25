@@ -4,7 +4,7 @@ Este capítulo explica lo implementado del protocolo: las peticiones del comprad
 
 \section{Peticiones del comprador}
 
-El coordinador del comprador es cliente A2A del orquestador (D-87). Le envía sus peticiones en el Message de \texttt{SendMessage}, y el orquestador responde siempre con una Task. Lo único implementado es \texttt{OPEN\_ROUND}, en su primera ronda.
+El coordinador del comprador es cliente A2A del orquestador (D-87). Le envía sus peticiones en el Message de \texttt{SendMessage}, y el orquestador responde siempre con una Task. Están implementados \texttt{OPEN\_ROUND}, solo en su primera ronda, y \texttt{RESOLVE\_HOLDS}.
 
 \subsection{Autenticación}
 
@@ -52,10 +52,44 @@ Una petición con fallos no crea nada: la Task termina en \texttt{TASK\_STATE\_R
   \texttt{MISSING\_FIELD} \newline \texttt{WRONG\_TYPE} \newline \texttt{UNKNOWN\_VALUE} \newline \texttt{UNKNOWN\_FIELD} & Fallos de estructura del sobre o del cuerpo. \\
   \texttt{INVALID\_CONFIG} & Una configuración incumple sus restricciones, hay un \texttt{itemId} repetido, el \texttt{BUYER} cambia entre sesiones o un origen no está permitido (D-102, D-129). \\
   \texttt{NOT\_AUTHORIZED} & El \texttt{sender} no es la identidad autenticada o no es el \texttt{BUYER} de las sesiones (D-102, D-128). \\
-  \texttt{UNKNOWN\_REQUEST} & La petición lleva \texttt{requestId}. Es un límite de esta versión, que no implementa la ronda 2. \\
+  \texttt{UNKNOWN\_REQUEST} & Un \texttt{OPEN\_ROUND} lleva \texttt{requestId}. Es un límite de esta versión, que no implementa la ronda 2. \\
 \end{tabular}
 
 El mensaje de estado lleva un sobre con \texttt{sender = ORCHESTRATOR}. Si no se pudo leer un \texttt{type} de petición válido, va sin sobre, porque no hay un valor correcto que poner (D-106).
+
+\subsection{\texttt{RESOLVE\_HOLDS}}
+
+Con \texttt{RESOLVE\_HOLDS}, el coordinador confirma o libera los acuerdos provisionales de una petición (D-84, D-88). El Message tiene la misma forma que \texttt{OPEN\_ROUND}. Las dos listas son obligatorias, aunque una puede ir vacía:
+
+\begin{verbatim}
+metadata["urn:tfm:negociacion:v1"]:
+  { "type": "RESOLVE_HOLDS", "sender": "comprador-1" }
+
+Part data:
+  { "requestId": "...",
+    "confirm": [ "<sessionId>" ],
+    "release": [ "<sessionId>", "<sessionId>" ] }
+\end{verbatim}
+
+La petición se aplica entera o no se aplica (D-77). Como no queda trabajo pendiente, la Task se crea ya en \texttt{TASK\_STATE\_COMPLETED}, sin pasar por \texttt{TASK\_STATE\_WORKING} (D-110). Su Artifact lleva la URI de la extensión, un sobre con \texttt{type = RESOLVE\_HOLDS} y \texttt{sender = ORCHESTRATOR} (D-104), y las sesiones resueltas en el orden en que llegaron:
+
+\begin{verbatim}
+{ "requestId": "...", "confirmed": [ ... ], "released": [ ... ] }
+\end{verbatim}
+
+El envío de \texttt{SESSION\_CLOSE} a las partes no forma parte de la respuesta: empieza después, sin que el coordinador lo espere (D-115).
+
+Además de los fallos de estructura, \texttt{RESOLVE\_HOLDS} tiene sus propios rechazos:
+
+\begin{tabular}{p{4.2cm}p{9.3cm}}
+  \textbf{Código y campo} & \textbf{Cuándo} \\
+  \texttt{UNKNOWN\_REQUEST} \newline \texttt{body.requestId} & El \texttt{requestId} no existe, es de otro comprador o el \texttt{sender} no es la identidad autenticada. No se distinguen los casos, para no revelar si la petición existe. Nunca se usa \texttt{NOT\_AUTHORIZED} (D-113, D-128). \\
+  \texttt{INVALID\_REQUEST} \newline \texttt{body} & Las dos listas están vacías (D-116). \\
+  \texttt{INVALID\_REQUEST} \newline \texttt{body.confirm.<i>} \newline \texttt{body.release.<i>} & Un \texttt{sessionId} aparece en las dos listas: se marcan todas sus apariciones. Si solo se repite dentro de una lista, se marcan las apariciones posteriores a la primera (D-114, D-116). \\
+  \texttt{NOT\_HELD} \newline \texttt{body.confirm.<i>} \newline \texttt{body.release.<i>} & La sesión no es de la petición, no está en \texttt{HELD} o su \texttt{heldUntil} ha vencido. Solo lleva la ruta, sin el estado de la sesión (D-111, D-112). \\
+\end{tabular}
+
+Si el \texttt{requestId} tiene cualquier fallo, no se comprueban las sesiones y no aparece ningún \texttt{NOT\_HELD} (D-117). En la entrada del registro de peticiones, la ronda es la última que se abrió en la petición; si el \texttt{requestId} falla, la entrada no lleva ni \texttt{requestId} ni ronda (D-118).
 
 \section{Turnos con los agentes}
 

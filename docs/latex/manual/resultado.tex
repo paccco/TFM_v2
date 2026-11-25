@@ -16,12 +16,14 @@ En \texttt{CLOSING} y \texttt{CLOSED}, la columna \texttt{resultado} dice cómo 
 
 \begin{tabular}{lp{9.5cm}}
   \textbf{\texttt{outcome}} & \textbf{Qué ha pasado} \\
+  \texttt{AGREEMENT} & El comprador confirmó el acuerdo provisional con \texttt{RESOLVE\_HOLDS}. \texttt{agreedOffer} es la oferta acordada. \\
+  \texttt{RELEASED} & El comprador liberó el acuerdo provisional con \texttt{RESOLVE\_HOLDS}, y \texttt{releaseReason} vale \texttt{BUYER\_DECISION}. \\
   \texttt{WITHDRAWN} & Una parte se retiró. \texttt{withdrawnBy} dice cuál y \texttt{reason}, su motivo si lo dio. \\
   \texttt{NO\_AGREEMENT} & Se agotaron los turnos sin acuerdo. \\
   \texttt{ABORTED} & Un agente falló. \texttt{lastFailure} dice el primer fallo, con su código y su campo. \\
 \end{tabular}
 
-En los tres casos, \texttt{lastOffers} recoge la última oferta de cada parte que llegó a ofertar. Si nadie ofertó, por ejemplo con una retirada en el turno 1, no aparece.
+En todos los casos salvo \texttt{AGREEMENT}, \texttt{lastOffers} recoge la última oferta de cada parte que llegó a ofertar. Si nadie ofertó, por ejemplo con una retirada en el turno 1, no aparece.
 
 \section{Si una parte no recibió el aviso}
 
@@ -35,6 +37,8 @@ La columna \texttt{envios\_close} dice, por parte, si \texttt{SESSION\_CLOSE} se
 \end{tabular}
 
 Un aviso fallido no cambia el resultado ni se reintenta: la sesión pasa igualmente a \texttt{CLOSED}.
+
+En \texttt{envios\_agreement}, \texttt{DESCARTADO} indica que el comprador resolvió el acuerdo antes de que se enviara \texttt{AGREEMENT\_HELD} a esa parte. Esa parte solo recibe \texttt{SESSION\_CLOSE}, que ya trae el resultado final.
 
 \section{Detalle de la negociación}
 
