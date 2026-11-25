@@ -1,5 +1,7 @@
 """Cierre de una sesión en `CLOSING`: CU-02 (D-49, D-55, D-64, D-70, D-71).
 
+También el envío de control común con `AGREEMENT_HELD` (CU-05, D-85).
+
 Envía `SESSION_CLOSE` a las partes pendientes a la vez, con un intento por parte y sin validar
 la respuesta. Cada envío se marca en el registro de sesión y se anota en el registro de envíos
 de control en una transacción; la que marca el último pendiente pasa la sesión a `CLOSED`.
@@ -23,6 +25,7 @@ from orquestador.turnos import (
 )
 
 SESSION_CLOSE = "SESSION_CLOSE"
+AGREEMENT_HELD = "AGREEMENT_HELD"
 ENVIADO = "ENVIADO"
 FALLIDO = "FALLIDO"
 # AC-02-03: campos de `SESSION_CLOSE` según el `outcome`. El `reason` de un `WITHDRAW` no viaja.
@@ -47,12 +50,34 @@ class _Envio:
 
 
 @dataclass
-class _Cierre:
+class Lote:
+    """Envíos de control de un tipo a las partes pendientes de una sesión
+    (`maquina-estados.md` §4)."""
+
+    tipo: str
     session_id: str
     version: int
     turn: int
     pendientes: set[str]
     descartado: bool = False
+
+
+# Columna de las marcas y efecto de la que marca el último pendiente (`ultimo`), por tipo:
+# `SESSION_CLOSE` pasa a `CLOSED` (paso 5 de CU-02); `AGREEMENT_HELD` libera el arrendamiento
+# (D-108) y la sesión sigue en `HELD`.
+MARCAS = {
+    SESSION_CLOSE: (
+        "envios_close",
+        f"""estado = CASE WHEN %(ultimo)s THEN 'CLOSED' ELSE estado END,
+            arrendamiento_hasta = {FIN_ARRENDAMIENTO}""",
+    ),
+    AGREEMENT_HELD: (
+        "envios_agreement",
+        f"""instancia = CASE WHEN %(ultimo)s THEN NULL ELSE instancia END,
+            arrendamiento_hasta = CASE WHEN %(ultimo)s THEN NULL
+                                       ELSE {FIN_ARRENDAMIENTO} END""",
+    ),
+}
 
 
 async def cerrar(entorno: Entorno, session_id: str) -> None:
@@ -74,28 +99,49 @@ async def cerrar(entorno: Entorno, session_id: str) -> None:
     if fila is None:
         return
     version, config, turn, resultado, urls, contextos, envios = fila
-    pendientes = {p for p, estado in envios.items() if estado == PENDIENTE}
-    cierre = _Cierre(session_id, version, turn, pendientes)
     cuerpo = {
         "outcome": resultado["outcome"],
         **{k: resultado[k] for k in CAMPOS[resultado["outcome"]] if k in resultado},
     }
+    lote = Lote(SESSION_CLOSE, session_id, version, turn, pendientes_de(envios))
+    await enviar_lote(
+        entorno, lote, cuerpo, config["turnTimeoutSeconds"], urls, contextos
+    )
+
+
+def pendientes_de(envios: dict[str, str]) -> set[str]:
+    return {p for p, estado in envios.items() if estado == PENDIENTE}
+
+
+async def enviar_lote(
+    entorno: Entorno,
+    lote: Lote,
+    cuerpo: dict[str, Any],
+    plazo: float,
+    urls: dict[str, str],
+    contextos: dict[str, str],
+) -> None:
+    """Lanza a la vez un envío por parte pendiente y marca cada uno al responder (D-64, D-85)."""
     marcas = asyncio.Lock()  # D-63: las marcas se escriben una tras otra
 
     async def enviar(cliente: httpx.AsyncClient, parte: str) -> None:
         params = envio_de_control(
-            session_id, turn, SESSION_CLOSE, cuerpo, str(uuid4()), contextos.get(parte)
+            lote.session_id,
+            lote.turn,
+            lote.tipo,
+            cuerpo,
+            str(uuid4()),  # nuevo en cada envío y sin persistir
+            contextos.get(parte),
         )
-        envio = await _enviar(
-            cliente, urls[parte], params, config["turnTimeoutSeconds"]
-        )
+        envio = await _enviar(cliente, urls[parte], params, plazo)
         async with marcas:
-            await _marcar(entorno, cierre, parte, envio)
+            await _marcar(entorno, lote, parte, envio)
 
     async with httpx.AsyncClient(follow_redirects=False, timeout=None) as cliente:
         # D-64: envíos independientes; un fallo al marcar uno no corta el otro.
         errores = await asyncio.gather(
-            *[enviar(cliente, p) for p in sorted(pendientes)], return_exceptions=True
+            *[enviar(cliente, p) for p in sorted(lote.pendientes)],
+            return_exceptions=True,
         )
     for error in errores:
         if isinstance(error, BaseException):
@@ -131,33 +177,33 @@ async def _enviar(
     return _Envio(FALLIDO, code="AGENT_ERROR")
 
 
-async def _marcar(entorno: Entorno, cierre: _Cierre, parte: str, envio: _Envio) -> None:
-    """Marca y entrada del registro en una transacción (AC-02-11), condicionada a versión e
-    instancia (D-63). Si otra instancia escribió antes, se descarta todo (AC-02-13)."""
-    if cierre.descartado:
+async def _marcar(entorno: Entorno, lote: Lote, parte: str, envio: _Envio) -> None:
+    """Marca y entrada del registro en una transacción (AC-02-11, AC-05-10), condicionada a
+    versión e instancia (D-63). Si otra instancia escribió antes, se descarta todo (AC-02-13)."""
+    if lote.descartado:
         return
-    quedan = cierre.pendientes - {parte}
+    quedan = lote.pendientes - {parte}
+    columna, final = MARCAS[lote.tipo]
     async with await conexion_exacta(entorno.dsn) as c:
         cursor = await c.execute(
             f"""
             UPDATE sesiones
-            SET envios_close = envios_close || %s, version = version + 1,
-                estado = CASE WHEN %s THEN 'CLOSED' ELSE estado END,
-                arrendamiento_hasta = {FIN_ARRENDAMIENTO}
-            WHERE session_id = %s AND version = %s AND instancia = %s
+            SET {columna} = {columna} || %(marca)s, version = version + 1, {final}
+            WHERE session_id = %(sesion)s AND version = %(version)s
+              AND instancia = %(instancia)s
             RETURNING clock_timestamp()
             """,
-            (
-                jsonb_exacto({parte: envio.resultado}),
-                not quedan,  # paso 5: la que marca el último pasa a CLOSED
-                cierre.session_id,
-                cierre.version,
-                entorno.instancia,
-            ),
+            {
+                "marca": jsonb_exacto({parte: envio.resultado}),
+                "ultimo": not quedan,
+                "sesion": lote.session_id,
+                "version": lote.version,
+                "instancia": entorno.instancia,
+            },
         )
         fila = await cursor.fetchone()
         if fila is None:
-            cierre.descartado = True
+            lote.descartado = True
             return
         await c.execute(
             """
@@ -166,10 +212,10 @@ async def _marcar(entorno: Entorno, cierre: _Cierre, parte: str, envio: _Envio) 
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
-                cierre.session_id,
-                SESSION_CLOSE,
+                lote.session_id,
+                lote.tipo,
                 parte,
-                cierre.turn,
+                lote.turn,
                 fila[0],  # D-69: el instante de la escritura de la marca
                 envio.resultado,
                 envio.task_id,
@@ -178,5 +224,5 @@ async def _marcar(entorno: Entorno, cierre: _Cierre, parte: str, envio: _Envio) 
                 envio.code,
             ),
         )
-    cierre.version += 1
-    cierre.pendientes = quedan
+    lote.version += 1
+    lote.pendientes = quedan

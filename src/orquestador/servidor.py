@@ -42,6 +42,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import ASGIApp
 
+from orquestador.acuerdo import avisar_acuerdo
 from orquestador.almacen import leer_task
 from orquestador.cierre import cerrar
 from orquestador.peticiones import (
@@ -104,13 +105,15 @@ class Manejador(RequestHandler):
         self._lanzar(self._negociar(session_id))
 
     async def _negociar(self, session_id: str) -> None:
-        """CU-01 y CU-03 y, si la sesión queda en `CLOSING`, CU-02 con el mismo arrendamiento.
+        """CU-01 y CU-03 y, con el mismo arrendamiento, CU-05 si la sesión queda en `HELD` o
+        CU-02 si queda en `CLOSING`.
 
-        Si algo falla, la sesión queda guardada para otra instancia (D-63). `cerrar` no hace
-        nada si la sesión no está en `CLOSING` (por ejemplo, en `HELD`).
+        Si algo falla, la sesión queda guardada para otra instancia (D-63). `avisar_acuerdo` y
+        `cerrar` no hacen nada si la sesión no está en su estado.
         """
         try:
             await negociar(self._entorno, session_id)
+            await avisar_acuerdo(self._entorno, session_id)
             await cerrar(self._entorno, session_id)
         except Exception:
             logger.exception("Fallo al negociar o cerrar la sesión %s", session_id)
