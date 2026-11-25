@@ -5,6 +5,8 @@ petición. PostgreSQL real; solo se prueba lo que queda escrito y lo que se resp
 """
 
 import asyncio
+import json
+from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
@@ -115,14 +117,16 @@ def resolver_(
 
 def fila(dsn: str, session_id: str) -> dict[str, Any]:
     """Registro de sesión, con los números de los JSON exactos (D-37)."""
-    [f] = registro(dsn, f"SELECT * FROM sesiones WHERE session_id = '{session_id}'")
-    columnas = registro(
-        dsn,
-        "SELECT column_name FROM information_schema.columns"
-        " WHERE table_name = 'sesiones' AND table_schema = current_schema()"
-        " ORDER BY ordinal_position",
-    )
-    return {c: v for (c,), v in zip(columnas, f)}
+    with psycopg.connect(dsn) as c:
+        psycopg.types.json.set_json_loads(
+            lambda s: json.loads(s, parse_float=Decimal), context=c
+        )
+        cursor = c.execute(
+            "SELECT * FROM sesiones WHERE session_id = %s", (session_id,)
+        )
+        f = cursor.fetchone()
+        assert f is not None
+        return {d.name: v for d, v in zip(cursor.description, f)}
 
 
 def entradas(dsn: str) -> list[tuple[Any, ...]]:

@@ -93,7 +93,7 @@ async def _intentar(
             return Recepcion(task, [], resueltas)
 
     # Pasos 3a a 5a: un rechazo no modifica ninguna sesión (D-89, D-111).
-    ordenados = sorted(set(fallos), key=clave_de_ruta)
+    ordenados = sorted(fallos, key=clave_de_ruta)
     task = await rechazar(
         entorno,
         mensaje,
