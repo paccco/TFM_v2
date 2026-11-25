@@ -48,10 +48,13 @@ from orquestador.cierre import cerrar
 from orquestador.peticiones import (
     MEDIA_PETICION,
     MEDIA_RESULTADO,
+    RESOLVE_HOLDS,
     URI_EXTENSION,
     Origen,
     origen,
+    validar_peticion,
 )
+from orquestador.resolucion import cerrar_resuelta, resolver
 from orquestador.rondas import Entorno, comprobar_sesion, recibir_peticion
 from orquestador.turnos import negociar
 
@@ -70,10 +73,25 @@ class Manejador(RequestHandler):
     async def on_message_send(
         self, params: SendMessageRequest, context: ServerCallContext
     ) -> Task | Message:
-        """Pasos 1 a 7 de CU-04. La comprobación sigue aunque el coordinador se desconecte."""
+        """Pasos 1 a 7 de CU-04 y de CU-06. La comprobación y el cierre siguen aunque el
+        coordinador se desconecte."""
         identidad = context.user.user_name
+        validada = validar_peticion(
+            params.message,
+            context.requested_extensions,
+            identidad,
+            self._entorno.origenes,
+        )
+        if validada.tipo == RESOLVE_HOLDS:
+            recepcion = await resolver(
+                self._entorno, params.message, validada, identidad
+            )
+            # D-110: la Task ya está en estado final; el cierre no se espera (D-115).
+            for session_id in recepcion.cerrar:
+                self._lanzar(self._cerrar_resuelta(session_id))
+            return recepcion.task
         recepcion = await recibir_peticion(
-            self._entorno, params.message, context.requested_extensions, identidad
+            self._entorno, params.message, validada, identidad
         )
         if not recepcion.sesiones:
             return recepcion.task
@@ -117,6 +135,13 @@ class Manejador(RequestHandler):
             await cerrar(self._entorno, session_id)
         except Exception:
             logger.exception("Fallo al negociar o cerrar la sesión %s", session_id)
+
+    async def _cerrar_resuelta(self, session_id: str) -> None:
+        """Paso 8 de CU-06. Si falla, la sesión queda en `CLOSING` para otra instancia (8a)."""
+        try:
+            await cerrar_resuelta(self._entorno, session_id)
+        except Exception:
+            logger.exception("Fallo al cerrar la sesión resuelta %s", session_id)
 
     def _lanzar(self, trabajo: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         """Guarda la referencia mientras dura, para que no se pierda la tarea."""

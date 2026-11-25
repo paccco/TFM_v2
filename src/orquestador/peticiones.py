@@ -17,7 +17,8 @@ MEDIA_PETICION = "application/vnd.tfm.negociacion.peticion+json"  # D-92
 MEDIA_RESULTADO = "application/vnd.tfm.negociacion.resultado+json"  # D-92
 
 OPEN_ROUND = "OPEN_ROUND"
-TIPOS_PETICION = {OPEN_ROUND, "RESOLVE_HOLDS"}
+RESOLVE_HOLDS = "RESOLVE_HOLDS"
+TIPOS_PETICION = {OPEN_ROUND, RESOLVE_HOLDS}
 
 # D-91: por campo, valor por defecto y mínimo (`maquina-estados.md` §5).
 PARAMETROS_NUMERICOS = {
@@ -74,6 +75,11 @@ class PeticionValidada:
     sender: str | None
     fallos: list[Fallo] = field(default_factory=list)
     sesiones: list[SesionPedida] = field(default_factory=list)
+    # RESOLVE_HOLDS. `request_id` solo si no tiene fallos (D-117); en las listas, None
+    # marca un elemento que no es cadena.
+    request_id: str | None = None
+    confirm: list[str | None] = field(default_factory=list)
+    release: list[str | None] = field(default_factory=list)
 
 
 def origen(url: str) -> Origen | None:
@@ -111,15 +117,24 @@ def validar_peticion(
         return PeticionValidada(tipo, sender, [Fallo("INVALID_MESSAGE", "message")])
 
     fallos: set[Fallo] = set()
-    _validar_sobre(sobre, sender, identidad, fallos)
+    _validar_sobre(sobre, tipo, sender, identidad, fallos)
+    cuerpo = MessageToDict(mensaje.parts[0].data)
+    if tipo == RESOLVE_HOLDS:
+        request_id, confirm, release = _validar_resolucion(
+            cuerpo, sender == identidad, fallos
+        )
+        return PeticionValidada(
+            tipo,
+            sender,
+            sorted(fallos, key=clave_de_ruta),
+            request_id=request_id,
+            confirm=confirm,
+            release=release,
+        )
     sesiones: list[SesionPedida] = []
     if tipo == OPEN_ROUND:
-        cuerpo = MessageToDict(mensaje.parts[0].data)
         sesiones = _validar_cuerpo(cuerpo, sender, origenes, fallos)
-    elif tipo is not None:
-        # shortcut: RESOLVE_HOLDS aún no se admite, feature/resolver-acuerdos lo implementa.
-        fallos.add(Fallo("UNKNOWN_VALUE", "envelope.type"))
-    return PeticionValidada(tipo, sender, sorted(fallos, key=_clave_de_ruta), sesiones)
+    return PeticionValidada(tipo, sender, sorted(fallos, key=clave_de_ruta), sesiones)
 
 
 def _tiene_forma_de_peticion(
@@ -136,7 +151,7 @@ def _tiene_forma_de_peticion(
     )
 
 
-def _clave_de_ruta(fallo: Fallo) -> tuple[tuple[int, int, str], ...]:
+def clave_de_ruta(fallo: Fallo) -> tuple[tuple[int, int, str], ...]:
     """Orden por ruta (D-101), con los índices como números: 2 va antes que 10."""
     return tuple(
         (0, int(parte), "") if parte.isdigit() else (1, 0, parte)
@@ -173,16 +188,70 @@ def _campos_no_definidos(
 
 
 def _validar_sobre(
-    sobre: dict[str, Any], sender: str | None, identidad: str, fallos: set[Fallo]
+    sobre: dict[str, Any],
+    tipo: str | None,
+    sender: str | None,
+    identidad: str,
+    fallos: set[Fallo],
 ) -> None:
-    """D-93: `type` y `sender`, sin `sessionId` ni `turn`. D-128: `sender` es la identidad."""
+    """D-93: `type` y `sender`, sin `sessionId` ni `turn`. D-128: `sender` es la identidad;
+    en `RESOLVE_HOLDS` lo comprueba `_validar_resolucion` (D-113)."""
     _campos_no_definidos(sobre, {"type", "sender"}, "envelope", fallos)
     tipo = _texto(sobre, "type", "envelope", fallos)
     if tipo is not None and tipo not in TIPOS_PETICION:
         fallos.add(Fallo("UNKNOWN_VALUE", "envelope.type"))
     _texto(sobre, "sender", "envelope", fallos)
-    if sender is not None and sender != identidad:
+    if tipo != RESOLVE_HOLDS and sender is not None and sender != identidad:
         fallos.add(Fallo("NOT_AUTHORIZED", "envelope.sender"))
+
+
+def _validar_resolucion(
+    cuerpo: Any, es_la_identidad: bool, fallos: set[Fallo]
+) -> tuple[str | None, list[str | None], list[str | None]]:
+    """Cuerpo de `RESOLVE_HOLDS` (D-88, D-92) e `INVALID_REQUEST` (D-114, D-116).
+
+    Devuelve el `requestId` solo si no tiene fallos (D-117). Un `sender` que no es la
+    identidad da `UNKNOWN_REQUEST`, nunca `NOT_AUTHORIZED` (D-113, D-128).
+    """
+    if not isinstance(cuerpo, dict):
+        fallos.add(Fallo("WRONG_TYPE", "body"))
+        return None, [], []
+    _campos_no_definidos(cuerpo, {"requestId", "confirm", "release"}, "body", fallos)
+    request_id = _texto(cuerpo, "requestId", "body", fallos)
+    if request_id is not None and not es_la_identidad:
+        fallos.add(Fallo("UNKNOWN_REQUEST", "body.requestId"))
+        request_id = None
+
+    listas: dict[str, list[str | None]] = {}
+    for nombre in ("confirm", "release"):
+        if nombre not in cuerpo:
+            fallos.add(Fallo("MISSING_FIELD", f"body.{nombre}"))
+        elif not isinstance(cuerpo[nombre], list):
+            fallos.add(Fallo("WRONG_TYPE", f"body.{nombre}"))
+        else:
+            listas[nombre] = []
+            for i, valor in enumerate(cuerpo[nombre]):
+                if isinstance(valor, str):
+                    listas[nombre].append(valor)
+                else:
+                    listas[nombre].append(None)
+                    fallos.add(Fallo("WRONG_TYPE", f"body.{nombre}.{i}"))
+    confirm = listas.get("confirm", [])
+    release = listas.get("release", [])
+
+    if len(listas) == 2 and not confirm and not release:
+        fallos.add(Fallo("INVALID_REQUEST", "body"))
+    # D-116: en las dos listas, todas sus apariciones; si no, D-114: las posteriores.
+    en_las_dos = (set(confirm) & set(release)) - {None}
+    for nombre, lista in (("confirm", confirm), ("release", release)):
+        vistos: set[str] = set()
+        for i, valor in enumerate(lista):
+            if valor is None:
+                continue
+            if valor in en_las_dos or valor in vistos:
+                fallos.add(Fallo("INVALID_REQUEST", f"body.{nombre}.{i}"))
+            vistos.add(valor)
+    return request_id, confirm, release
 
 
 def _validar_cuerpo(

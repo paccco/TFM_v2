@@ -398,3 +398,93 @@ def test_type_que_no_es_cadena_es_wrong_type(raro: Any) -> None:
     v = validar(mensaje(sobre={"type": raro, "sender": COMPRADOR}))
     assert v.fallos == [Fallo("WRONG_TYPE", "envelope.type")]
     assert v.tipo is None
+
+
+# --- RESOLVE_HOLDS (CU-06, pasos 3 y 4 sin base de datos) ---
+
+SOBRE_RESOLVER = {"type": "RESOLVE_HOLDS", "sender": COMPRADOR}
+PETICION = "11111111-1111-1111-1111-111111111111"
+S1 = "22222222-2222-2222-2222-222222222222"
+S2 = "33333333-3333-3333-3333-333333333333"
+
+
+def resolver(**cuerpo: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {"requestId": PETICION, "confirm": [S1], "release": [S2]}
+    base.update(cuerpo)
+    return {k: v for k, v in base.items() if v is not None}
+
+
+def fallos_resolver(datos: dict[str, Any], identidad: str = COMPRADOR) -> list[Fallo]:
+    return validar(mensaje(datos, SOBRE_RESOLVER), identidad).fallos
+
+
+def test_resolve_holds_valido() -> None:
+    """CU-06 paso 3: sin fallos, con el `requestId` y las dos listas tal como llegan."""
+    v = validar(mensaje(resolver(), SOBRE_RESOLVER))
+    assert v.fallos == []
+    assert v.tipo == "RESOLVE_HOLDS"
+    assert v.request_id == PETICION
+    assert v.confirm == [S1]
+    assert v.release == [S2]
+
+
+def test_ac_06_08_fallos_estructurales_ordenados_por_ruta() -> None:
+    """AC-06-08, D-101: todos los fallos del cuerpo, ordenados por ruta."""
+    fallos = fallos_resolver(
+        {"requestId": PETICION, "confirm": [S1, 7], "release": "x", "extra": 1}
+    )
+    assert fallos == [
+        Fallo("WRONG_TYPE", "body.confirm.1"),
+        Fallo("UNKNOWN_FIELD", "body.extra"),
+        Fallo("WRONG_TYPE", "body.release"),
+    ]
+
+
+def test_ac_06_08_campos_ausentes_y_requestid_sin_valor() -> None:
+    """AC-06-08, D-117: con `requestId` fallido no hay `requestId` que comprobar."""
+    v = validar(mensaje({}, SOBRE_RESOLVER))
+    assert v.fallos == [
+        Fallo("MISSING_FIELD", "body.confirm"),
+        Fallo("MISSING_FIELD", "body.release"),
+        Fallo("MISSING_FIELD", "body.requestId"),
+    ]
+    assert v.request_id is None
+
+
+def test_ac_06_08_sobre_con_session_id_o_turn() -> None:
+    """AC-06-08, D-93: el sobre de una petición no lleva `sessionId` ni `turn`."""
+    sobre = {**SOBRE_RESOLVER, "sessionId": S1, "turn": 1}
+    assert fallos_de(resolver(), sobre) == [
+        ("UNKNOWN_FIELD", "envelope.sessionId"),
+        ("UNKNOWN_FIELD", "envelope.turn"),
+    ]
+
+
+def test_ac_06_13_sender_distinto_de_la_identidad_es_unknown_request() -> None:
+    """AC-06-13, D-113, D-128: nunca `NOT_AUTHORIZED`; el `requestId` queda sin comprobar."""
+    v = validar(mensaje(resolver(), SOBRE_RESOLVER), "otro")
+    assert v.fallos == [Fallo("UNKNOWN_REQUEST", "body.requestId")]
+    assert v.request_id is None
+
+
+def test_ac_06_14_dos_listas_vacias_un_solo_fallo_en_body() -> None:
+    """AC-06-14, D-116."""
+    assert fallos_resolver(resolver(confirm=[], release=[])) == [
+        Fallo("INVALID_REQUEST", "body")
+    ]
+
+
+def test_ac_06_14_sesion_en_las_dos_listas_marca_cada_aparicion() -> None:
+    """AC-06-14, D-116."""
+    assert fallos_resolver(resolver(confirm=[S2, S1], release=[S2])) == [
+        Fallo("INVALID_REQUEST", "body.confirm.0"),
+        Fallo("INVALID_REQUEST", "body.release.0"),
+    ]
+
+
+def test_ac_06_15_repetida_en_una_lista_marca_las_apariciones_posteriores() -> None:
+    """AC-06-15, D-114."""
+    assert fallos_resolver(resolver(confirm=[S1, S1, S1], release=[])) == [
+        Fallo("INVALID_REQUEST", "body.confirm.1"),
+        Fallo("INVALID_REQUEST", "body.confirm.2"),
+    ]
