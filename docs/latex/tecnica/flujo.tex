@@ -6,6 +6,22 @@ Este capítulo sigue una sesión desde que sale de \texttt{CREATED} hasta que de
 
 Tras comprobar las AgentCards de una ronda, el manejador lanza la negociación de cada sesión en una tarea de fondo (CU-04). Cada sesión empieza en cuanto termina su propia comprobación, sin esperar a las demás, y un fallo al comprobar una no detiene al resto. La respuesta a \texttt{OPEN\_ROUND} no espera a la negociación (D-94). Una sesión en \texttt{NOT\_STARTED} no negocia.
 
+\section{Peticiones compuestas}
+
+Una petición agrupa varias partidas, una sesión por partida, bajo un \texttt{requestId} (D-83). Las sesiones de una ronda negocian en paralelo y cada una sigue su propio camino: una puede quedar en \texttt{HELD} mientras otra termina sin acuerdo. El orquestador no relaciona unas con otras; quien decide qué hacer con el conjunto es el coordinador del comprador (D-80).
+
+Cuando ninguna sesión de la ronda sigue negociando, el coordinador puede abrir otra ronda con las partidas que quiere renegociar (D-79). Las que siguen en \texttt{HELD} quedan como mantenidas y conservan su sesión y su acuerdo provisional; no se crea una nueva. Al final, un solo \texttt{RESOLVE\_HOLDS} puede confirmar o liberar sesiones de rondas distintas (AC-06-24). Las sesiones que no nombra siguen en \texttt{HELD} sin cambios (AC-06-05).
+
+\begin{verbatim}
+Ronda 1  partida-1  .. HELD ............ CLOSED (AGREEMENT)
+         partida-2  .. CLOSED (NO_AGREEMENT)
+Ronda 2  partida-2  ......... HELD ..... CLOSED (AGREEMENT)
+                                      ^
+                     RESOLVE_HOLDS confirma las dos
+\end{verbatim}
+
+El plazo de reserva de una partida mantenida sigue corriendo durante la ronda nueva: si vence, la partida queda liberada por plazo (D-86, capítulo «Máquina de estados»). Las comprobaciones de una ronda nueva están en el capítulo «Protocolo».
+
 \section{Un turno}
 
 \begin{verbatim}

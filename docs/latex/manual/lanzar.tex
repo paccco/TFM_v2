@@ -25,7 +25,7 @@ La sesión que abre el coordinador negocia 10 kg del producto \texttt{p1} en eur
   \texttt{ORQUESTADOR\_URL} & URL del orquestador. La usa el coordinador. \\
 \end{tabular}
 
-Estas variables son opcionales y cambian la estrategia fija para probar los finales sin acuerdo, la caducidad del plazo y la autocorrección:
+Estas variables son opcionales y cambian la estrategia fija para probar los finales sin acuerdo, la caducidad del plazo, la autocorrección y las rondas:
 
 \begin{tabular}{lp{6.2cm}}
   \textbf{Variable} & \textbf{Contenido} \\
@@ -34,6 +34,7 @@ Estas variables son opcionales y cambian la estrategia fija para probar los fina
   \texttt{COMPRADOR\_MAX\_TURNOS} & \texttt{maxTurns} de la sesión. Con 2, el \texttt{COUNTEROFFER} del vendedor cierra con \texttt{NO\_AGREEMENT}. \\
   \texttt{COMPRADOR\_MODO} & \texttt{validationMode} de la sesión: \texttt{STRICT}, por defecto, o \texttt{TOLERANT}. \\
   \texttt{COMPRADOR\_PLAZO} & \texttt{holdTimeoutSeconds} de la sesión, en segundos. Si está definida, el coordinador no confirma el acuerdo y la sesión termina con \texttt{RELEASED} y \texttt{HOLD\_EXPIRED} al vencer el plazo. \\
+  \texttt{COMPRADOR\_PARTIDAS} & Con 2, el coordinador sigue el guion de dos partidas y dos rondas de la sección «Dos partidas y dos rondas». \\
   \texttt{VENDEDOR\_FORMATO\_LIBRE} & Si está definida, el vendedor escribe el tipo en minúsculas y el precio como texto, \texttt{"12,50 €"}. En \texttt{TOLERANT} se corrige; en \texttt{STRICT} aborta la sesión. \\
 \end{tabular}
 
@@ -68,5 +69,20 @@ En unos segundos, la sesión recorre tres turnos y acaba en \texttt{CLOSED} con 
   \item Turno 3: el comprador acepta. La sesión pasa a \texttt{HELD} y las dos partes reciben \texttt{AGREEMENT\_HELD}.
   \item El coordinador confirma con \texttt{RESOLVE\_HOLDS}. Las dos partes reciben \texttt{SESSION\_CLOSE} con la oferta acordada.
 \end{enumerate}
+
+\section{Dos partidas y dos rondas}
+
+Con \texttt{COMPRADOR\_PARTIDAS=2}, el coordinador pide dos partidas del mismo vendedor y renegocia la que falla (D-79):
+
+\begin{enumerate}
+  \item Abre la ronda 1 con \texttt{partida-1} y \texttt{partida-2}. La segunda lleva \texttt{maxTurns = 2}.
+  \item \texttt{partida-1} llega a un acuerdo provisional y queda en \texttt{HELD}. \texttt{partida-2} acaba sin acuerdo: la contraoferta del vendedor llega en el último turno.
+  \item Cuando ve las dos cosas, el coordinador abre la ronda 2 con el \texttt{requestId} de la petición y solo \texttt{partida-2}, con los valores por defecto. \texttt{partida-1} queda como mantenida.
+  \item \texttt{partida-2} llega a un acuerdo provisional. El coordinador confirma las dos sesiones en \texttt{HELD}, una de cada ronda, con un solo \texttt{RESOLVE\_HOLDS}.
+\end{enumerate}
+
+Al final hay tres sesiones: dos en \texttt{CLOSED} con \texttt{AGREEMENT} y la primera de \texttt{partida-2} con \texttt{NO\_AGREEMENT}. En la tabla \texttt{peticiones}, la petición tiene dos rondas, y la segunda guarda \texttt{partida-1} en \texttt{mantenidas}.
+
+Si el orquestador rechaza la ronda 2, por ejemplo con \texttt{ROUND\_CONFLICT}, el comprador termina con un error que muestra la Task rechazada.
 
 Cómo consultar el resultado y el detalle se explica en el capítulo «Leer el resultado». Los procesos siguen escuchando al terminar; se paran con Ctrl+C.
