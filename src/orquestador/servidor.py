@@ -55,6 +55,7 @@ from orquestador.peticiones import (
     origen,
     validar_peticion,
 )
+from orquestador.recuperacion import PERIODO_BUSQUEDA, tomar_pendientes  # noqa: F401
 from orquestador.resolucion import cerrar_resuelta, resolver
 from orquestador.rondas import (
     Entorno,
@@ -153,6 +154,9 @@ class Manejador(RequestHandler):
             await cerrar(self._entorno, session_id)
         except Exception:
             logger.exception("Fallo al negociar o cerrar la sesión %s", session_id)
+
+    async def pasada(self) -> None:
+        """Una pasada de la búsqueda de D-119."""
 
     async def _cerrar_resuelta(self, session_id: str) -> None:
         """Paso 8 de CU-06. Si falla, la sesión queda en `CLOSING` para otra instancia (8a)."""
