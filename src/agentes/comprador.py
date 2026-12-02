@@ -2,14 +2,14 @@
 
 El negociador abre a 10 €/kg con `PROPOSE` y acepta la contraoferta con `ACCEPT`. El
 coordinador es cliente A2A del orquestador: al arrancar envía `OPEN_ROUND` con una sesión
-(`STRICT`, `maxRetries = 0`, límites de v0.1.0) y, al recibir `AGREEMENT_HELD`, confirma la
+(`STRICT` salvo con `COMPRADOR_MODO`, y `maxRetries = 0`) y, al recibir `AGREEMENT_HELD`, confirma la
 sesión con `RESOLVE_HOLDS`.
 
 Arranque: `uv run python -m agentes.comprador`, con `COMPRADOR_ID`, `COMPRADOR_URL`,
 `COMPRADOR_PUERTO`, `COMPRADOR_TOKEN` (D-128), `COMPRADOR_VENDEDOR_ID`,
 `COMPRADOR_VENDEDOR_TARJETA` y `ORQUESTADOR_URL`. Opcionales (`feature/fin-sin-acuerdo`):
 `COMPRADOR_RETIRADA_TURNO`, turno en que se retira, y `COMPRADOR_MAX_TURNOS`, `maxTurns` de la
-sesión.
+sesión. `COMPRADOR_MODO`, `validationMode` de la sesión (`feature/autocorreccion`).
 """
 
 import asyncio
@@ -111,7 +111,7 @@ async def _main() -> None:
             },
         ],
         "openingPartyId": party_id,
-        "validationMode": "STRICT",
+        "validationMode": os.environ.get("COMPRADOR_MODO", "STRICT"),
         "maxRetries": 0,
     }
     if "COMPRADOR_MAX_TURNOS" in os.environ:
