@@ -101,10 +101,10 @@ CASOS = {
         held(FUTURO, HECHO_HELD),
         False,
     ),
-    # shortcut de la rama: hasta `caducidad-plazo` (CU-07), la búsqueda no toma el plazo vencido.
+    # CU-07: la búsqueda la devuelve, pero no la toma (`test_caducidad`, AC-07-01).
     "held-vencido": (
         held(PASADO, PENDIENTE_HELD),
-        False,
+        None,
     ),
     "closed": ("estado = 'CLOSED', subestado = NULL", False),
     "not-started": ("estado = 'NOT_STARTED', subestado = NULL", False),
@@ -114,7 +114,11 @@ CASOS = {
 @pytest.mark.parametrize("cambio, tomada", CASOS.values(), ids=CASOS.keys())
 @pytest.mark.parametrize("arrendamiento", ["caducado", "libre"])
 def test_d_119_toma_las_sesiones_con_trabajo_pendiente_sin_arrendamiento_vigente(
-    dsn: str, agentes: ServidorHttp, cambio: str, tomada: bool, arrendamiento: str
+    dsn: str,
+    agentes: ServidorHttp,
+    cambio: str,
+    tomada: bool | None,
+    arrendamiento: str,
 ) -> None:
     _, sid, _ = preparar(dsn, agentes, {})
     libre = (
@@ -130,7 +134,7 @@ def test_d_119_toma_las_sesiones_con_trabajo_pendiente_sin_arrendamiento_vigente
     tomadas = asyncio.run(tomar_pendientes(entorno(dsn, agentes, "instancia-b")))
 
     if tomada:
-        assert tomadas == [(sid, estado)]
+        assert tomadas == [(sid, estado, True)]
         # D-63, D-65: la toma es una escritura por versión que renueva el arrendamiento.
         assert sesion(
             dsn, "instancia, version, arrendamiento_hasta > clock_timestamp()"
@@ -140,7 +144,7 @@ def test_d_119_toma_las_sesiones_con_trabajo_pendiente_sin_arrendamiento_vigente
             True,
         )
     else:
-        assert tomadas == []
+        assert tomadas == ([] if tomada is False else [(sid, estado, False)])
         assert sesion(dsn, "version") == (version,)
 
 
@@ -159,12 +163,12 @@ def test_d_63_dos_instancias_a_la_vez_toman_cada_sesion_una_sola_vez(
     recibir(ent, mensaje(*[config(agentes)] * 6))
     caducar(dsn)
 
-    async def a_la_vez() -> list[list[tuple[str, str]]]:
+    async def a_la_vez() -> list[list[tuple[str, str, bool]]]:
         return await asyncio.gather(
             *[tomar_pendientes(entorno(dsn, agentes, f"instancia-{n}")) for n in "bcd"]
         )
 
-    tomadas = [s for lote in asyncio.run(a_la_vez()) for s, _ in lote]
+    tomadas = [s for lote in asyncio.run(a_la_vez()) for s, _, _ in lote]
     assert len(tomadas) == len(set(tomadas)) == 6
 
 

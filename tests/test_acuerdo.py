@@ -11,6 +11,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from orquestador import acuerdo
 from orquestador.acuerdo import avisar_acuerdo
 from orquestador.cliente_agentes import a_json
 from orquestador.peticiones import URI_EXTENSION
@@ -259,17 +260,37 @@ def test_ac_05_13_renueva_el_arrendamiento_antes_de_enviar(
         assert hasta > ahora
 
 
-def test_held_until_vencido_no_envia_y_suelta_el_arrendamiento(
-    dsn: str, agentes: ServidorHttp
+def test_ac_05_14_held_until_vencido_sigue_con_cu_07_sin_soltar_el_arrendamiento(
+    dsn: str, agentes: ServidorHttp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """2a hasta `feature/caducidad-plazo`: sin CU-07, solo se suelta el arrendamiento (D-107)."""
+    """2a, D-107: ningún `AGREEMENT_HELD`; CU-07 con el arrendamiento de esta instancia."""
     ent, sid, agente = sembrar(dsn, agentes, held_until="2000-01-01 00:00:00+00")
+    llamadas: list[tuple[str, bool, Any]] = []
+
+    async def aplicar(entorno: Entorno, session_id: str, propia: bool = False) -> None:
+        llamadas.append((session_id, propia, sesion(dsn)["instancia"]))
+
+    monkeypatch.setattr(acuerdo, "aplicar_caducidad", aplicar)
     asyncio.run(avisar_acuerdo(ent, sid))
     assert agente.llamadas == []
     assert envios(dsn) == []
+    assert llamadas == [(sid, True, ent.instancia)]
+
+
+def test_ac_05_14_de_punta_a_punta_cierra_con_hold_expired(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """2a sin sustituir CU-07: solo salen los dos `SESSION_CLOSE`, con `HOLD_EXPIRED`, y los
+    `AGREEMENT_HELD` pendientes quedan descartados (D-95, D-107, D-122)."""
+    ent, sid, agente = sembrar(dsn, agentes, held_until="2000-01-01 00:00:00+00")
+    asyncio.run(avisar_acuerdo(ent, sid))
     s = sesion(dsn)
-    assert (s["estado"], s["envios_agreement"]) == ("HELD", PENDIENTES)
-    assert (s["instancia"], s["arrendamiento_hasta"]) == (None, None)
+    assert s["estado"] == "CLOSED"
+    assert s["resultado"]["releaseReason"] == "HOLD_EXPIRED"
+    assert s["envios_agreement"] == {COMPRADOR: "DESCARTADO", VENDEDOR: "DESCARTADO"}
+    assert sorted(ll.parte for ll in agente.llamadas) == sorted([COMPRADOR, VENDEDOR])
+    assert {cuerpo_de(ll)["outcome"] for ll in agente.llamadas} == {"RELEASED"}
+    assert {e[0] for e in envios(dsn)} == {"SESSION_CLOSE"}
 
 
 @pytest.mark.parametrize(
