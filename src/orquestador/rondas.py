@@ -63,17 +63,48 @@ async def recibir_peticion(
 ) -> Recepcion:
     """Escribe el rechazo o la aceptación de una petición ya validada (CU-04, pasos 3 a 6,
     flujos 3a a 5a)."""
-    if validada.fallos:
-        task = await rechazar(entorno, mensaje, validada, identidad)
-        return Recepcion(task, [])
-    while True:
-        try:
-            return await _aceptar(entorno, mensaje, validada, identidad)
-        except psycopg.errors.UniqueViolation as error:
-            if error.diag.constraint_name == INDICE_DUPLICADOS:
-                # shortcut: duplicado como error A2A, feature/rechazos-peticiones devuelve su Task (D-98).
-                raise
-            # Flujo 6c, D-67: un identificador generado ya existe; se genera otro.
+    try:
+        if validada.fallos:
+            task = await rechazar(entorno, mensaje, validada, identidad)
+            return Recepcion(task, [])
+        while True:
+            try:
+                return await _aceptar(entorno, mensaje, validada, identidad)
+            except psycopg.errors.UniqueViolation as error:
+                if error.diag.constraint_name == INDICE_DUPLICADOS:
+                    raise
+                # Flujo 6c, D-67: un identificador generado ya existe; se genera otro.
+    except psycopg.errors.UniqueViolation as error:
+        return await recepcion_original(entorno, error, validada, mensaje)
+
+
+async def task_original(dsn: str, sender: str | None, message_id: str) -> Task | None:
+    """Flujos 2a y 6b (D-98): la Task de la petición con el mismo `sender` y `messageId`.
+
+    Solo cuentan las entradas cuyo `sender` es la identidad, como en el índice (D-128).
+    """
+    async with await conectar(dsn) as c:
+        cursor = await c.execute(
+            "SELECT t.datos FROM registro_peticiones r JOIN tareas t USING (task_id)"
+            " WHERE r.sender = %s AND r.identidad = r.sender AND r.message_id = %s",
+            (sender, message_id),
+        )
+        fila = await cursor.fetchone()
+    return task_de_json(fila[0]) if fila else None
+
+
+async def recepcion_original(
+    entorno: Entorno,
+    error: psycopg.errors.UniqueViolation,
+    validada: PeticionValidada,
+    mensaje: Message,
+) -> Recepcion:
+    """Flujo 6b (D-98): una copia llegó a la vez y escribió antes; se devuelve su Task."""
+    if error.diag.constraint_name != INDICE_DUPLICADOS:
+        raise error
+    original = await task_original(entorno.dsn, validada.sender, mensaje.message_id)
+    assert original is not None  # la transacción de la copia ya está confirmada
+    return Recepcion(original, [])
 
 
 async def rechazar(

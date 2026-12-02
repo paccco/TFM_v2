@@ -29,6 +29,7 @@ from orquestador.rondas import (
     anotar_entrada,
     insertar_task,
     parte_resultado,
+    recepcion_original,
     rechazar,
     sobre,
 )
@@ -47,17 +48,16 @@ class _VersionCambiada(Exception):
 async def resolver(
     entorno: Entorno, mensaje: Message, validada: PeticionValidada, identidad: str
 ) -> Recepcion:
-    """Pasos 4 a 7 y flujos 3a a 5a y 6a. Las sesiones de `cerrar` las cierra
-    `cerrar_resuelta` (paso 8).
-
-    shortcut: un duplicado (2a, 6b) acaba en error A2A, como en `OPEN_ROUND`;
-    `feature/rechazos-peticiones` devuelve la Task original (D-109).
-    """
-    while True:
-        try:
-            return await _intentar(entorno, mensaje, validada, identidad)
-        except _VersionCambiada:
-            pass  # Flujo 6a: se descarta la transacción entera, se relee y se vuelve al paso 5.
+    """Pasos 4 a 7 y flujos 3a a 5a, 6a y 6b. Las sesiones de `cerrar` las cierra
+    `cerrar_resuelta` (paso 8). El flujo 2a lo resuelve el servidor."""
+    try:
+        while True:
+            try:
+                return await _intentar(entorno, mensaje, validada, identidad)
+            except _VersionCambiada:
+                pass  # Flujo 6a: se descarta la transacción entera, se relee y se vuelve al paso 5.
+    except psycopg.errors.UniqueViolation as error:
+        return await recepcion_original(entorno, error, validada, mensaje)
 
 
 async def _intentar(
@@ -76,14 +76,17 @@ async def _intentar(
         sesiones: dict[str, tuple[Any, ...]] = {}
         if request_id is not None:
             sesiones = await _sesiones_en_held(c, request_id, validada)
+            # D-135: una aparición con `INVALID_REQUEST` no lleva además `NOT_HELD`.
+            marcadas = {f.field for f in fallos if f.code == "INVALID_REQUEST"}
             for nombre, lista in (
                 ("confirm", validada.confirm),
                 ("release", validada.release),
             ):
                 for i, sid in enumerate(lista):
-                    if sid is not None and sid not in sesiones:
+                    ruta = f"body.{nombre}.{i}"
+                    if sid is not None and sid not in sesiones and ruta not in marcadas:
                         # D-112: solo la ruta, sin el estado de la sesión.
-                        fallos.append(Fallo("NOT_HELD", f"body.{nombre}.{i}"))
+                        fallos.append(Fallo("NOT_HELD", ruta))
         if not fallos:
             assert request_id is not None and ronda is not None
             task = await _aplicar(
@@ -147,7 +150,8 @@ async def _aplicar(
     ronda: int,
 ) -> Task:
     """Paso 6: sesiones, Task y entrada en la transacción de `c` (D-77, D-110, AC-06-03)."""
-    for sid, (version, config, oferta, envios) in sesiones.items():
+    # Siempre en el mismo orden, para que dos peticiones no se bloqueen entre sí.
+    for sid, (version, config, oferta, envios) in sorted(sesiones.items()):
         if sid in validada.confirm:
             resultado: dict[str, Any] = {"outcome": "AGREEMENT", "agreedOffer": oferta}
         else:
