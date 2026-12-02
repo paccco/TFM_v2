@@ -73,6 +73,7 @@ def despliegue(dsn: str, tmp_path: Path) -> Iterator[None]:
         "COMPRADOR_URL": com,
         "COMPRADOR_PUERTO": str(p_com),
         "COMPRADOR_TOKEN": TOKEN,
+        "COMPRADOR_VENDEDOR_ID": VENDEDOR,
         "COMPRADOR_VENDEDOR_TARJETA": f"{ven}/.well-known/agent-card.json",
     }
     procesos: list[tuple[str, subprocess.Popen[bytes]]] = []
