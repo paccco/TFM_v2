@@ -40,6 +40,7 @@ Los tests de \texttt{tests/test\_setup.py} usan PostgreSQL real, sin simulacione
   \texttt{cliente\_agentes.py} & Cliente JSON-RPC hacia los agentes de las partes, con los números exactos (D-130). \\
   \texttt{turnos.py} & Bucle de turnos de una sesión: envío, sondeo, validación y transiciones (capítulo «Flujo de una sesión»). \\
   \texttt{cierre.py} & Envía \texttt{SESSION\_CLOSE} a las dos partes y pasa la sesión a \texttt{CLOSED} (CU-02). \\
+  \texttt{recuperacion.py} & Búsqueda de sesiones con trabajo pendiente: toma las que ha dejado una instancia caída (D-119). \\
 \end{tabular}
 
 \section{Apertura de una ronda}
@@ -57,7 +58,38 @@ Un \texttt{OPEN\_ROUND} (CU-04) recorre estos pasos:
 
 Cada salida de \texttt{CREATED} escribe también el registro de petición, de forma condicional por versión (D-63). Dos salidas a la vez chocan en esa fila y la que pierde repite la transacción, ya viendo la otra sesión fuera de \texttt{CREATED}. Por eso la Task se completa una sola vez.
 
-Después, cada sesión en \texttt{NEGOTIATING} negocia en su propia tarea de fondo, que la respuesta no espera (D-94), y la misma tarea la cierra si termina en \texttt{CLOSING}. Pendiente de implementar: ninguna pieza recoge aún las sesiones de una instancia caída (\texttt{feature/recuperacion}).
+Después, cada sesión en \texttt{NEGOTIATING} negocia en su propia tarea de fondo, que la respuesta no espera (D-94), y la misma tarea la cierra si termina en \texttt{CLOSING}.
+
+\section{Concurrencia y recuperación}
+
+Varias instancias del orquestador pueden trabajar sobre la misma base de datos. Dos mecanismos lo hacen seguro (D-63):
+
+\begin{itemize}
+  \item \textbf{Arrendamiento.} Cada sesión lleva la instancia que la procesa y hasta cuándo. La instancia lo renueva en cada transición, en cada sondeo y antes de cada envío. Dura la suma de \texttt{turnTimeoutSeconds} y \texttt{pollIntervalSeconds} (D-65): con los valores por defecto, 61~s.
+  \item \textbf{Versión.} Toda escritura exige que la versión del registro no haya cambiado desde la lectura. Si cambió, la escritura se rechaza y la instancia descarta su trabajo. Por ejemplo, si un \texttt{RESOLVE\_HOLDS} resuelve una sesión mientras otra instancia le envía \texttt{AGREEMENT\_HELD}, las marcas de ese envío no se escriben y no se reenvía nada (AC-05-16, AC-06-20).
+\end{itemize}
+
+Mientras sirve, cada instancia ejecuta la \textbf{búsqueda de sesiones con trabajo pendiente} (D-119): una pasada al arrancar y después una cada 5~s, una constante del código (D-120). Si una pasada falla, se registra el error y la búsqueda sigue. Cada pasada es una sola escritura condicional que toma el arrendamiento de las sesiones con trabajo pendiente cuyo arrendamiento está libre o caducado. Si dos instancias buscan a la vez, PostgreSQL vuelve a evaluar la condición sobre la fila que la otra acaba de escribir, así que cada sesión la toma una sola.
+
+Cada sesión tomada sigue el mismo camino que tras un \texttt{OPEN\_ROUND}:
+
+\begin{center}
+\begin{tabular}{p{0.32\textwidth}p{0.6\textwidth}}
+  \textbf{Dónde quedó} & \textbf{Qué hace la instancia que la toma} \\
+  \hline
+  \texttt{CREATED} & Repite la comprobación de AgentCards y, si es la última de la ronda, completa la Task del \texttt{OPEN\_ROUND} (AC-04-21). \\
+  \texttt{READY} & Reenvía el intento con el \texttt{messageId} guardado (AC-01-26). \\
+  \texttt{AWAITING\_TASK} & Sondea el mismo \texttt{taskId}, con el tiempo restante desde el inicio del intento guardado (AC-01-25). \\
+  \texttt{HELD} con envíos pendientes & Comprueba \texttt{heldUntil} y envía \texttt{AGREEMENT\_HELD} solo a las partes pendientes (AC-05-15). \\
+  \texttt{CLOSING} & Envía \texttt{SESSION\_CLOSE} solo a las partes pendientes (AC-02-12). \\
+\end{tabular}
+\end{center}
+
+Lo mismo vale en cualquier turno (AC-03-19). Las sesiones que resuelve un \texttt{RESOLVE\_HOLDS} quedan sin arrendamiento (D-96): si la instancia que lo aceptó cae antes de cerrarlas, otra las toma en su siguiente pasada, sin esperar a ninguna caducidad (AC-06-21).
+
+El retraso máximo en retomar una sesión tras una caída es la duración del arrendamiento más el periodo de la búsqueda: 66~s con los valores por defecto.
+
+Pendiente de implementar (\texttt{feature/caducidad-plazo}): la búsqueda aún no toma las sesiones en \texttt{HELD} con \texttt{heldUntil} vencido, que D-119 incluye para aplicar la caducidad del plazo (CU-07).
 
 \section{Tasks de las peticiones del comprador}
 
