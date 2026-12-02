@@ -1,8 +1,10 @@
-"""Capa 7: extremo a extremo con procesos A2A reales (`roadmap.md`, `feature/e2e-estrategias-fijas`).
+"""Capa 7: extremo a extremo con procesos A2A reales (`roadmap.md`, `feature/e2e-estrategias-fijas`
+y `feature/fin-sin-acuerdo`).
 
 El orquestador, el vendedor y el comprador (coordinador y negociador, D-80, D-87) se lanzan
-como procesos, como en un despliegue. No hay ningún criterio nuevo: se recorren de una vez
-AC-04-09, AC-01-03, AC-03-04, AC-03-06, AC-05-11, AC-06-01 y AC-02-10.
+como procesos, como en un despliegue. No hay ningún criterio nuevo: el acuerdo recorre de una
+vez AC-04-09, AC-01-03, AC-03-04, AC-03-06, AC-05-11, AC-06-01 y AC-02-10; los finales sin
+acuerdo, AC-01-16, AC-03-07 y AC-03-05.
 """
 
 import os
@@ -10,7 +12,7 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,7 @@ OFERTA_ACORDADA = {
     "deliveryDays": 30,
     "paymentDays": 60,
 }
+OFERTA_APERTURA = {**OFERTA_ACORDADA, "unitPrice": Decimal(10)}
 
 
 def _puerto_libre() -> int:
@@ -54,9 +57,13 @@ def _esperar_tarjeta(url: str, proceso: subprocess.Popen[bytes], nombre: str) ->
     pytest.fail(f"{nombre} no sirve su AgentCard")
 
 
+Desplegar = Callable[[dict[str, str]], None]
+
+
 @pytest.fixture
-def despliegue(dsn: str, tmp_path: Path) -> Iterator[None]:
-    """Orquestador y vendedor primero; el comprador, al arrancar, envía `OPEN_ROUND`."""
+def desplegar(dsn: str, tmp_path: Path) -> Iterator[Desplegar]:
+    """Orquestador y vendedor primero; el comprador, al arrancar, envía `OPEN_ROUND`.
+    Las variables extra cambian la estrategia fija de los agentes."""
     p_orq, p_ven, p_com = _puerto_libre(), _puerto_libre(), _puerto_libre()
     orq, ven, com = (f"http://127.0.0.1:{p}" for p in (p_orq, p_ven, p_com))
     entorno = {
@@ -89,11 +96,14 @@ def despliegue(dsn: str, tmp_path: Path) -> Iterator[None]:
         procesos.append((nombre, proceso))
         _esperar_tarjeta(url, proceso, nombre)
 
-    try:
+    def arrancar(extra: dict[str, str]) -> None:
+        entorno.update(extra)
         lanzar("orquestador", "orquestador", orq)
         lanzar("vendedor", "agentes.vendedor", ven)
         lanzar("comprador", "agentes.comprador", com)
-        yield
+
+    try:
+        yield arrancar
     finally:
         for _, proceso in procesos:
             proceso.terminate()
@@ -112,7 +122,8 @@ def _esperar_cierre(dsn: str) -> dict[str, Any]:
     pytest.fail("la sesión no llegó a CLOSED")
 
 
-def test_negociacion_de_punta_a_punta(dsn: str, despliegue: None) -> None:
+def test_negociacion_de_punta_a_punta(dsn: str, desplegar: Desplegar) -> None:
+    desplegar({})
     s = _esperar_cierre(dsn)
 
     # AC-06-01 y AC-02-10: confirmada por el coordinador y cerrada con el resultado intacto.
@@ -167,3 +178,64 @@ def test_negociacion_de_punta_a_punta(dsn: str, despliegue: None) -> None:
     # Sin fallos ni coerciones en todo el recorrido.
     assert registro(dsn, "SELECT * FROM fallos") == []
     assert registro(dsn, "SELECT * FROM coerciones") == []
+
+
+def _comprobar_fin_sin_acuerdo(dsn: str) -> None:
+    """Sin acuerdo no hay `AGREEMENT_HELD` ni `RESOLVE_HOLDS`: solo los dos `SESSION_CLOSE`."""
+    envios = registro(dsn, "SELECT tipo, parte, resultado FROM envios_control")
+    assert sorted(envios) == [
+        ("SESSION_CLOSE", COMPRADOR, "ENVIADO"),
+        ("SESSION_CLOSE", VENDEDOR, "ENVIADO"),
+    ]
+    assert registro(dsn, "SELECT tipo FROM registro_peticiones") == [("OPEN_ROUND",)]
+    assert registro(dsn, "SELECT * FROM fallos") == []
+    assert registro(dsn, "SELECT * FROM coerciones") == []
+
+
+def test_retirada_en_el_turno_1(dsn: str, desplegar: Desplegar) -> None:
+    """AC-01-16: `WITHDRAW` del comprador al abrir; nadie ha ofertado, no hay `lastOffers`."""
+    desplegar({"COMPRADOR_RETIRADA_TURNO": "1"})
+    s = _esperar_cierre(dsn)
+
+    assert s["resultado"] == {"outcome": "WITHDRAWN", "withdrawnBy": COMPRADOR}
+    assert registro(
+        dsn, "SELECT turn, emisor, tipo, oferta, reason FROM actos_aceptados"
+    ) == [(1, COMPRADOR, "WITHDRAW", None, "retirada fija")]
+    _comprobar_fin_sin_acuerdo(dsn)
+
+
+def test_retirada_en_el_turno_2(dsn: str, desplegar: Desplegar) -> None:
+    """AC-03-07: `WITHDRAW` del vendedor con `withdrawnBy` y el `PROPOSE` en `lastOffers`."""
+    desplegar({"VENDEDOR_RETIRADA_TURNO": "2"})
+    s = _esperar_cierre(dsn)
+
+    assert s["resultado"] == {
+        "outcome": "WITHDRAWN",
+        "withdrawnBy": VENDEDOR,
+        "lastOffers": [{"partyId": COMPRADOR, "offer": OFERTA_APERTURA}],
+    }
+    assert registro(
+        dsn,
+        "SELECT turn, emisor, tipo, reason FROM actos_aceptados ORDER BY turn",
+    ) == [
+        (1, COMPRADOR, "PROPOSE", None),
+        (2, VENDEDOR, "WITHDRAW", "retirada fija"),
+    ]
+    _comprobar_fin_sin_acuerdo(dsn)
+
+
+def test_contraoferta_en_el_ultimo_turno(dsn: str, desplegar: Desplegar) -> None:
+    """AC-03-05: con `maxTurns = 2`, el `COUNTEROFFER` del turno 2 se acepta y cierra con
+    `NO_AGREEMENT`; `lastOffers` lo incluye."""
+    desplegar({"COMPRADOR_MAX_TURNOS": "2"})
+    s = _esperar_cierre(dsn)
+
+    assert s["resultado"]["outcome"] == "NO_AGREEMENT"
+    assert sorted(s["resultado"]["lastOffers"], key=lambda o: o["partyId"]) == [
+        {"partyId": COMPRADOR, "offer": OFERTA_APERTURA},
+        {"partyId": VENDEDOR, "offer": OFERTA_ACORDADA},
+    ]
+    assert registro(
+        dsn, "SELECT turn, emisor, tipo FROM actos_aceptados ORDER BY turn"
+    ) == [(1, COMPRADOR, "PROPOSE"), (2, VENDEDOR, "COUNTEROFFER")]
+    _comprobar_fin_sin_acuerdo(dsn)
