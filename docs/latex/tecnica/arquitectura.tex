@@ -36,7 +36,7 @@ Los tests de \texttt{tests/test\_setup.py} usan PostgreSQL real, sin simulacione
   \texttt{almacen.py} y \texttt{esquema.sql} & Conexión a PostgreSQL, tablas y lectura de las Tasks. \\
   \texttt{rondas.py} & Escribe la aceptación o el rechazo, comprueba las AgentCards y saca cada sesión de \texttt{CREATED}. \\
   \texttt{servidor.py} & Manejador A2A, autenticación y AgentCard del orquestador. Lanza la negociación de cada sesión tras comprobar las AgentCards. \\
-  \texttt{actos.py} & Valida el acto de una Task en modo estricto (pasos 6 a 9 de CU-01 y CU-03). Es una función pura. \\
+  \texttt{actos.py} & Valida el acto de una Task (pasos 6 a 9 de CU-01 y CU-03) y, en modo \texttt{TOLERANT}, lo corrige y devuelve sus coerciones. Es una función pura. \\
   \texttt{cliente\_agentes.py} & Cliente JSON-RPC hacia los agentes de las partes, con los números exactos (D-130). \\
   \texttt{turnos.py} & Bucle de turnos de una sesión: envío, sondeo, validación y transiciones (capítulo «Flujo de una sesión»). \\
   \texttt{cierre.py} & Envía \texttt{SESSION\_CLOSE} a las dos partes y pasa la sesión a \texttt{CLOSED} (CU-02). \\

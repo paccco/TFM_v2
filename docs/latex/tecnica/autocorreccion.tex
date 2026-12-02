@@ -1,0 +1,67 @@
+\chapter{Autocorrección}
+
+Este capítulo explica cómo el orquestador corrige los fallos de estructura de un acto. Las reglas están en \texttt{docs/contexto/autocorreccion.md}, cada una con su identificador \texttt{R-xx} (D-123). Aquí se cuenta cómo se aplican y qué queda escrito.
+
+\section{Qué se corrige y qué no}
+
+Solo se corrige la estructura del mensaje, nunca su contenido (D-02). Un campo se corrige si su valor correcto se conoce por la sesión, como el \texttt{turn} o los términos fijos, o por una normalización determinista del propio valor, como pasar \texttt{"propose"} a \texttt{PROPOSE} (D-31, D-39). Lo que exigiría decidir por el agente no se corrige: un término negociado que falta, una cantidad no entera o un precio con más de dos decimales.
+
+Las peticiones del comprador nunca se corrigen (D-89), y una respuesta sin un acto que leer tampoco: va directamente a reintento (D-23).
+
+\begin{tabular}{p{2cm}p{8.9cm}}
+  \textbf{Regla} & \textbf{Corrección} \\
+  R-01, R-04 & \texttt{sessionId} y \texttt{sender} ausentes o distintos: se toman del estado. \\
+  R-02 & \texttt{turn} ausente, distinto o como cadena numérica: se toma del estado. \\
+  R-03 & \texttt{type} con otras mayúsculas, espacios o guiones: se normaliza. \\
+  R-05 & Campo no definido en el sobre, el cuerpo o la oferta: se descarta. \\
+  R-06 & Cuerpo \texttt{\{reason\}} con otro tipo en el sobre: pasa a \texttt{WITHDRAW}. \\
+  R-07 & \texttt{PROPOSE} o \texttt{COUNTEROFFER} en el turno que no le toca: se cambia por el otro. \\
+  R-08 & \texttt{ACCEPT} que repite la oferta vigente: sigue como \texttt{ACCEPT} y la oferta se descarta. \\
+  R-09 & \texttt{productId}, \texttt{unit} o \texttt{currency} ausentes o distintos: se toman de la sesión. \\
+  R-10 & Precio textual, como \texttt{"12,50 €"}: se normaliza a decimal exacto. \\
+  R-11, R-12 & \texttt{quantity}, \texttt{deliveryDays} o \texttt{paymentDays} como cadena numérica: se convierten a entero. \\
+\end{tabular}
+
+Las reglas R-13 a R-17 no se corrigen en ningún modo: términos ausentes o fuera de rango, \texttt{ACCEPT} o \texttt{WITHDRAW} con otra oferta, \texttt{reason} que no es cadena, cuerpos que encajan con ningún acto o con varios, y \texttt{type} ilegible.
+
+\section{Los dos modos}
+
+Cada sesión fija su modo en \texttt{validationMode} (D-11):
+
+\begin{itemize}
+  \item \textbf{\texttt{STRICT}}: no se corrige nada. Cualquier fallo se registra y el intento pasa a reintento o, si se agotaron, aborta la sesión.
+  \item \textbf{\texttt{TOLERANT}}: si \emph{todos} los fallos del intento son corregibles, se aplican las correcciones y el acto sigue como si hubiera llegado bien. Si alguno no lo es, el intento falla igual que en \texttt{STRICT}: se registran todos sus fallos, también los corregibles, y no se aplica ninguna corrección.
+\end{itemize}
+
+Así, un acto nunca se acepta a medias: o se corrige entero o se reintenta.
+
+\section{Orden de la validación}
+
+La validación sigue el orden de D-61: Task, sobre, cuerpo y coherencia entre el tipo y el cuerpo. El primer fallo de esa lista es el \texttt{lastFailure} si la sesión aborta.
+
+El encaje del cuerpo con los actos se evalúa sobre el cuerpo tal como llega, antes de descartar campos no definidos (D-72). Si no, un \texttt{ACCEPT} con cuerpo \texttt{\{reason\}} se quedaría vacío al descartar \texttt{reason} y se aceptaría como acuerdo. Cuando el tipo se corrige, el resto del cuerpo se valida con el tipo ya corregido.
+
+Un mismo campo puede llevar dos correcciones. Un \texttt{"propose"} en el turno 2 se normaliza a \texttt{PROPOSE} (R-03) y después pasa a \texttt{COUNTEROFFER} (R-07).
+
+\section{Precisiones}
+
+Tres decisiones concretan casos que el catálogo dejaba abiertos:
+
+\begin{itemize}
+  \item \textbf{Cadena numérica} (D-136): solo dígitos ASCII, con un signo delante como mucho. \texttt{"10"} y \texttt{"-5"} lo son; \texttt{"10.0"}, \texttt{" 10 "} y \texttt{"1e3"} no, y quedan como \texttt{WRONG\_TYPE} no corregible. Con 4300 cifras o más es \texttt{OUT\_OF\_RANGE} (D-133).
+  \item \textbf{Valor normalizado fuera de rango} (D-137): si el valor corregido incumple R-13, como \texttt{"12,555 €"} o una cantidad \texttt{"0"}, la ruta lleva solo el fallo de R-13, sin coerción. En \texttt{STRICT} no se normaliza y la ruta lleva el fallo de formato.
+  \item \textbf{Oferta de un \texttt{ACCEPT}} (D-138): antes de compararla con la vigente se le aplican todas las correcciones de la oferta (R-05, R-09 a R-12). Si alguna no se puede aplicar, no es la vigente y el intento falla (R-14).
+\end{itemize}
+
+\section{Registro de coerciones}
+
+Cada corrección aplicada añade una fila a la tabla \texttt{coerciones}, en la misma transacción que el acto aceptado. Guarda \texttt{turn}, \texttt{attempt}, \texttt{taskId}, \texttt{code} y \texttt{field} del fallo, el valor original, el valor corregido, la regla aplicada (\texttt{R-xx}) y el instante. Por ejemplo, para un precio textual:
+
+\begin{verbatim}
+turn 2, attempt 1, task t2
+INVALID_FORMAT  body.offer.unitPrice  "12,50 €" -> 12.50  R-10
+\end{verbatim}
+
+El valor corregido es \texttt{null} cuando se descarta algo: un campo no definido (R-05) o la oferta repetida de un \texttt{ACCEPT} (R-08). El valor original se guarda sin los caracteres que PostgreSQL no admite (NUL y sustitutos sueltos).
+
+La tabla \texttt{fallos} solo recibe los intentos que fallan. Un acto corregido deja coerciones y ningún fallo.

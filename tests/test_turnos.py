@@ -949,3 +949,81 @@ def test_d_65_cada_transicion_renueva_el_arrendamiento(
         seconds=s["config"]["turnTimeoutSeconds"] + s["config"]["pollIntervalSeconds"]
     )
     assert s["arrendamiento_hasta"] - instante >= duracion - timedelta(seconds=0.1)
+
+
+# --- Autocorrección (autocorreccion.md, «Registro») --------------------------------------
+
+
+def coerciones_de(dsn: str) -> list[tuple[Any, ...]]:
+    return registro(
+        dsn,
+        "SELECT turn, attempt, task_id, code, field, original, corregido, decision"
+        " FROM coerciones ORDER BY id",
+    )
+
+
+def test_tolerante_guarda_el_acto_corregido_y_sus_coerciones(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """AC-01-06, AC-01-08 y AC-03-09 a través del bucle: el acto corregido y sus coerciones,
+    en la misma transacción (`maquina-estados.md` §3); ningún fallo."""
+    guion = {
+        1: [acto("propose", oferta_json('"12,50 €"'))],
+        2: [acto("ACCEPT", oferta_json())],
+    }
+    ent, sid, _ = preparar(dsn, agentes, guion, validationMode="TOLERANT")
+    asyncio.run(negociar(ent, sid))
+
+    assert actos_aceptados(dsn) == [
+        (1, COMPRADOR, "PROPOSE", oferta(), None, "t1"),
+        (2, VENDEDOR, "ACCEPT", None, None, "t2"),
+    ]
+    assert coerciones_de(dsn) == [
+        (1, 1, "t1", "INVALID_FORMAT", "envelope.type", "propose", "PROPOSE", "R-03"),
+        (1, 1, "t1", "INVALID_FORMAT", "body.offer.unitPrice", "12,50 €",
+         Decimal("12.50"), "R-10"),
+        (2, 1, "t2", "ACT_BODY_MISMATCH", "body.offer", oferta(), None, "R-08"),
+    ]  # fmt: skip
+    assert fallos_de(dsn) == []
+    misma_transaccion = registro(
+        dsn,
+        "SELECT count(*) FROM coerciones c JOIN actos_aceptados a"
+        " USING (session_id, turn) WHERE c.instante = a.instante",
+    )
+    assert misma_transaccion == [(3,)]
+    assert sesion(dsn)["estado"] == "HELD"
+
+
+def test_tolerante_con_un_fallo_no_corregible_reintenta_sin_coerciones(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """`autocorreccion.md`, «Lo común»: se registran todos los fallos y se reintenta."""
+    guion = {
+        (1, 1): [acto("propose", oferta_json(quantity="0"))],
+        (1, 2): [acto("WITHDRAW")],
+    }
+    ent, sid, agente = preparar(
+        dsn, agentes, guion, validationMode="TOLERANT", maxRetries=1
+    )
+    asyncio.run(negociar(ent, sid))
+
+    assert fallos_de(dsn) == [
+        (1, 1, "t1", "INVALID_FORMAT", "envelope.type"),
+        (1, 1, "t1", "OUT_OF_RANGE", "body.offer.quantity"),
+    ]
+    assert coerciones_de(dsn) == []
+    assert cuerpo_de(agente.envios()[1])["retryReason"] == [
+        {"code": "INVALID_FORMAT", "field": "envelope.type"},
+        {"code": "OUT_OF_RANGE", "field": "body.offer.quantity"},
+    ]
+    assert actos_aceptados(dsn)[-1][2] == "WITHDRAW"
+
+
+def test_estricto_no_registra_coerciones(dsn: str, agentes: ServidorHttp) -> None:
+    """AC-01-11 a través del bucle: el mismo acto, en `STRICT`, solo deja fallos."""
+    guion = {1: [acto("propose", oferta_json())]}
+    ent, sid, _ = preparar(dsn, agentes, guion)
+    asyncio.run(negociar(ent, sid))
+    assert fallos_de(dsn) == [(1, 1, "t1", "INVALID_FORMAT", "envelope.type")]
+    assert coerciones_de(dsn) == []
+    assert sesion(dsn)["resultado"]["outcome"] == "ABORTED"

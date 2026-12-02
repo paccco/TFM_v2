@@ -15,7 +15,7 @@ Las pruebas se escriben antes que el código y cada criterio de aceptación de u
 \begin{tabular}{lp{7.8cm}}
   \textbf{Fichero} & \textbf{Qué cubre} \\
   \texttt{test\_setup.py} & Entorno: PostgreSQL, escritura por versión, reloj del servidor y compilación del LaTeX. \\
-  \texttt{test\_actos.py} & Validación estricta de un acto (CU-01, CU-03). \\
+  \texttt{test\_actos.py} & Validación y autocorrección de un acto, en los dos modos (CU-01, CU-03). \\
   \texttt{test\_peticiones.py} & Forma, sobre, cuerpo y configuración de una petición (CU-04, CU-06). \\
   \texttt{test\_rondas.py} & Aceptación de \texttt{OPEN\_ROUND} y comprobación de AgentCards (CU-04). \\
   \texttt{test\_turnos.py} & Turnos contra agentes guionizados (CU-01, CU-03). \\
@@ -52,5 +52,7 @@ Otras tres pruebas recorren los finales sin acuerdo. Lanzan el mismo despliegue 
 \end{tabular}
 
 En las tres se comprueban también los actos aceptados, con el \texttt{reason} de la retirada, y que solo salen los dos \texttt{SESSION\_CLOSE}: ni \texttt{AGREEMENT\_HELD} ni \texttt{RESOLVE\_HOLDS}. Tampoco hay fallos ni coerciones.
+
+Una última prueba recorre la autocorrección. Con \texttt{COMPRADOR\_MODO = TOLERANT} y \texttt{VENDEDOR\_FORMATO\_LIBRE}, el vendedor envía su contraoferta con \texttt{type = "counteroffer"} y \texttt{unitPrice = "12,50 €"}. La negociación termina con acuerdo, sin fallos, y quedan dos coerciones en el turno 2: R-03 sobre \texttt{envelope.type} y R-10 sobre \texttt{body.offer.unitPrice} (AC-01-06, AC-01-08, AC-03-15).
 
 La confirmación del coordinador espera un segundo tras \texttt{AGREEMENT\_HELD}. Si el orquestador tardase más en anotar los avisos, \texttt{RESOLVE\_HOLDS} los descartaría (D-95) y la comprobación de AC-05-11 fallaría.

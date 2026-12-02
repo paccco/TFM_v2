@@ -171,7 +171,7 @@ Part data:
   { "offer": { ..., "unitPrice": 11.75, ... } }
 \end{verbatim}
 
-La validación es siempre estricta en esta versión (D-11): cualquier fallo de R-01 a R-17 se registra sin corregir y hace fallar el intento, que pasa a reintento o, si se agotaron, aborta la sesión.
+Un fallo hace fallar el intento, que pasa a reintento o, si se agotaron, aborta la sesión. En modo \texttt{TOLERANT}, los fallos de estructura corregibles se corrigen y el acto sigue (capítulo «Autocorrección», D-11).
 
 \subsection{Números exactos}
 

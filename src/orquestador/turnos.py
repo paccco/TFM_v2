@@ -18,7 +18,7 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb, set_json_loads
 
-from orquestador.actos import CON_OFERTA, texto_seguro, validar_acto
+from orquestador.actos import CON_OFERTA, Acto, texto_seguro, validar_acto
 from orquestador.almacen import conectar
 from orquestador.cliente_agentes import (
     TASK_NOT_FOUND,
@@ -172,11 +172,18 @@ async def _turno(
         cancelar(s.task_id)
         return await _resolver(entorno, s, s.task_id, Fallo("TASK_INTERRUPTED", "task"))
     # Pasos 6 a 9.
-    acto = validar_acto(task, s.session_id, s.turn, s.parte, s.config["fixedTerms"])
-    if acto.fallos:
+    acto = validar_acto(
+        task,
+        s.session_id,
+        s.turn,
+        s.parte,
+        s.config["fixedTerms"],
+        s.oferta_vigente,
+        s.config["validationMode"] == "TOLERANT",
+    )
+    if acto.tipo is None:
         return await _resolver(entorno, s, s.task_id, *acto.fallos)
-    assert acto.tipo is not None  # sin fallos, el acto tiene tipo
-    return await _aceptar(entorno, s, acto.tipo, acto.oferta, acto.reason)
+    return await _aceptar(entorno, s, acto)
 
 
 def _estado(task: Any) -> Any:
@@ -414,20 +421,36 @@ async def _resolver(
     return False
 
 
-async def _aceptar(
-    entorno: Entorno,
-    s: _Sesion,
-    tipo: str,
-    oferta: dict[str, Any] | None,
-    reason: str | None,
-) -> bool:
-    """Paso 10 y flujos 10a a 10c: acto al registro y transición, en una transacción."""
+async def _aceptar(entorno: Entorno, s: _Sesion, acto: Acto) -> bool:
+    """Paso 10 y flujos 10a a 10c: acto, sus coerciones y transición, en una transacción
+    (`maquina-estados.md` §3)."""
+    tipo, oferta, reason = acto.tipo, acto.oferta, acto.reason
     if reason is not None:
         reason = texto_seguro(reason)
     async with await conexion_exacta(entorno.dsn) as c:
         ahora = await _reservar(c, entorno, s)
         if ahora is None:
             return False
+        for co in acto.coerciones:
+            await c.execute(
+                """
+                INSERT INTO coerciones (session_id, turn, attempt, task_id, code, field,
+                                        original, corregido, decision, instante)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    s.session_id,
+                    s.turn,
+                    s.attempt,
+                    s.task_id,
+                    co.code,
+                    co.field,
+                    jsonb_exacto(co.original),
+                    jsonb_exacto(co.corregido),
+                    co.regla,
+                    ahora,
+                ),
+            )
         await c.execute(
             """
             INSERT INTO actos_aceptados (session_id, turn, emisor, tipo, oferta, reason,

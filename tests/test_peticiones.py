@@ -127,14 +127,20 @@ def test_ac_04_02_valores_efectivos_con_los_por_defecto() -> None:
             {"fixedTerms": {"productId": "p", "unit": "kg", "currency": "XXZ"}},
             "fixedTerms.currency",
         ),
-        # Límites de v0.1.0 (roadmap).
-        ({"validationMode": "TOLERANT"}, "validationMode"),
     ],
 )
 def test_ac_04_12_restriccion_incumplida(cambios: dict[str, Any], campo: str) -> None:
     assert fallos_de(cuerpo(config(**cambios))) == [
         ("INVALID_CONFIG", f"body.sessions.0.config.{campo}")
     ]
+
+
+@pytest.mark.parametrize("modo", ["STRICT", "TOLERANT"])
+def test_d_11_los_dos_modos_se_aceptan(modo: str) -> None:
+    """D-11, D-90: `feature/autocorreccion` levanta el límite de `TOLERANT` de v0.1.0."""
+    v = validar(mensaje(cuerpo(config(validationMode=modo))))
+    assert v.fallos == []
+    assert v.sesiones[0].config["validationMode"] == modo
 
 
 @pytest.mark.parametrize(("valor", "efectivo"), [(1, 1), (None, 2)])
