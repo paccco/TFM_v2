@@ -268,7 +268,9 @@ def test_ronda_2_sin_sender_valido_no_hay_requestid_que_comprobar() -> None:
     """D-134: con `sender` fallido no se comprueba el `requestId` (ni UNKNOWN_REQUEST)."""
     v = validar(mensaje({**cuerpo(), "requestId": "r"}, sobre={"type": "OPEN_ROUND"}))
     assert v.request_id is None
-    assert ("UNKNOWN_REQUEST", "body.requestId") not in [(f.code, f.field) for f in v.fallos]
+    assert ("UNKNOWN_REQUEST", "body.requestId") not in [
+        (f.code, f.field) for f in v.fallos
+    ]
 
 
 def test_ac_04_13_item_repetido_rechaza_cada_aparicion_posterior() -> None:

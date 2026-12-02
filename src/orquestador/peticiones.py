@@ -75,8 +75,9 @@ class PeticionValidada:
     sender: str | None
     fallos: list[Fallo] = field(default_factory=list)
     sesiones: list[SesionPedida] = field(default_factory=list)
-    # RESOLVE_HOLDS. `request_id` solo si no tiene fallos (D-117); en las listas, None
-    # marca un elemento que no es cadena.
+    # `request_id` solo si no tiene fallos ni los tiene `sender` (D-117, D-134); sin
+    # comprobar aún contra la base de datos. En las listas de RESOLVE_HOLDS, None marca un
+    # elemento que no es cadena.
     request_id: str | None = None
     confirm: list[str | None] = field(default_factory=list)
     release: list[str | None] = field(default_factory=list)
@@ -131,10 +132,18 @@ def validar_peticion(
             confirm=confirm,
             release=release,
         )
-    sesiones: list[SesionPedida] = []
     if tipo == OPEN_ROUND:
-        sesiones = _validar_cuerpo(cuerpo, sender, origenes, fallos)
-    return PeticionValidada(tipo, sender, sorted(fallos, key=clave_de_ruta), sesiones)
+        sesiones, request_id = _validar_cuerpo(
+            cuerpo, sender, identidad, origenes, fallos
+        )
+        return PeticionValidada(
+            tipo,
+            sender,
+            sorted(fallos, key=clave_de_ruta),
+            sesiones,
+            request_id=request_id,
+        )
+    return PeticionValidada(tipo, sender, sorted(fallos, key=clave_de_ruta))
 
 
 def _tiene_forma_de_peticion(
@@ -258,32 +267,33 @@ def _validar_resolucion(
 def _validar_cuerpo(
     cuerpo: Any,
     sender: str | None,
+    identidad: str,
     origenes: frozenset[Origen],
     fallos: set[Fallo],
-) -> list[SesionPedida]:
+) -> tuple[list[SesionPedida], str | None]:
     """Cuerpo de `OPEN_ROUND` (D-88, D-92) y restricciones entre sesiones (D-102)."""
     if not isinstance(cuerpo, dict):
         fallos.add(Fallo("WRONG_TYPE", "body"))
-        return []
+        return [], None
     _campos_no_definidos(cuerpo, {"requestId", "sessions"}, "body", fallos)
+    # Ronda ≥ 2: el `requestId` se comprueba contra la base de datos (CU-04 paso 4), solo si
+    # `sender` no tiene fallo (D-134, D-128).
+    request_id: str | None = None
     if "requestId" in cuerpo:
-        # Límite de v0.1.0 (roadmap): feature/varias-sesiones implementa la ronda ≥ 2.
-        # D-134: sin `sender` no hay comprador con el que comparar el `requestId`.
-        if not isinstance(cuerpo["requestId"], str):
-            fallos.add(Fallo("WRONG_TYPE", "body.requestId"))
-        elif sender is not None:
-            fallos.add(Fallo("UNKNOWN_REQUEST", "body.requestId"))
+        request_id = _texto(cuerpo, "requestId", "body", fallos)
+        if sender != identidad:
+            request_id = None
 
     if "sessions" not in cuerpo:
         fallos.add(Fallo("MISSING_FIELD", "body.sessions"))
-        return []
+        return [], request_id
     entradas = cuerpo["sessions"]
     if not isinstance(entradas, list):
         fallos.add(Fallo("WRONG_TYPE", "body.sessions"))
-        return []
+        return [], request_id
     if not entradas:
         fallos.add(Fallo("INVALID_CONFIG", "body.sessions"))
-        return []
+        return [], request_id
 
     sesiones: list[SesionPedida] = []
     items: set[str] = set()
@@ -315,7 +325,7 @@ def _validar_cuerpo(
             fallos.add(Fallo("INVALID_CONFIG", ruta))
         if not distintos and sender is not None and primero != sender:
             fallos.add(Fallo("NOT_AUTHORIZED", "envelope.sender"))  # D-102
-    return sesiones
+    return sesiones, request_id
 
 
 def _validar_config(
