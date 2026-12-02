@@ -7,7 +7,7 @@ Esta versión incluye dos agentes de ejemplo con estrategias fijas y sin modelo 
   \item \textbf{Comprador} (\texttt{agentes.comprador}): en un mismo proceso están el negociador y el coordinador (D-80). El negociador abre con \texttt{PROPOSE} a 10 por unidad y acepta la contraoferta con \texttt{ACCEPT}. El coordinador, al arrancar, envía al orquestador un \texttt{OPEN\_ROUND} con una sesión. Cuando recibe \texttt{AGREEMENT\_HELD}, espera un segundo, que simula la aprobación del usuario, y confirma el acuerdo con \texttt{RESOLVE\_HOLDS}.
 \end{itemize}
 
-La sesión que abre el coordinador negocia 10 kg del producto \texttt{p1} en euros, con \texttt{validationMode = STRICT} y \texttt{maxRetries = 0}, como exigen los límites de esta versión (capítulo «Configuración»). El resto de parámetros toma su valor por defecto.
+La sesión que abre el coordinador negocia 10 kg del producto \texttt{p1} en euros, con \texttt{validationMode = STRICT}, como exigen los límites de esta versión (capítulo «Configuración»), y \texttt{maxRetries = 0}, así que el primer fallo de un agente aborta la sesión. El resto de parámetros toma su valor por defecto.
 
 \section{Variables de los agentes}
 

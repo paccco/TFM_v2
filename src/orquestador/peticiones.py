@@ -365,9 +365,6 @@ def _validar_config(
     turno = efectiva.get("turnTimeoutSeconds")
     if sondeo is not None and turno is not None and sondeo >= turno:
         fallos.add(Fallo("INVALID_CONFIG", f"{ruta}.pollIntervalSeconds"))
-    if efectiva.get("maxRetries", 0) != 0:
-        # Límite de v0.1.0 (roadmap): feature/reintentos-aborto lo levanta.
-        fallos.add(Fallo("INVALID_CONFIG", f"{ruta}.maxRetries"))
     return efectiva
 
 

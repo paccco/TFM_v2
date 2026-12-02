@@ -1,12 +1,13 @@
 """Capa del orquestador de CU-01 y CU-03: turnos contra agentes A2A reales (D-58, D-130).
 
 El agente de prueba responde a cada turno con un guion y anota cada llamada. La sesión se crea
-como en producción: `OPEN_ROUND` aceptado y AgentCards comprobadas. En v0.1.0 la sesión es
-`STRICT` con `maxRetries = 0`, así que el primer fallo aborta (`roadmap.md`, H1).
+como en producción: `OPEN_ROUND` aceptado y AgentCards comprobadas. La sesión es `STRICT`
+(`roadmap.md`): todo fallo de un intento lleva a reintento o, agotados, a `ABORTED` (D-07, D-08).
 """
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
@@ -51,11 +52,13 @@ COLGADO = "COLGADO"
 NO_EXISTE = "NO_EXISTE"
 
 
-def oferta_json(precio: str = "12.50", quantity: str = "10") -> str:
-    """Cuerpo de una oferta en JSON crudo: así los números llegan tal cual (D-37, D-130)."""
+def oferta_json(precio: str = "12.50", quantity: str | None = "10") -> str:
+    """Cuerpo de una oferta en JSON crudo: así los números llegan tal cual (D-37, D-130).
+    Sin `quantity`, si es None."""
+    cantidad = "" if quantity is None else f'"quantity":{quantity},'
     return (
         '{"offer":{"productId":"p1","unit":"kg","currency":"EUR",'
-        f'"quantity":{quantity},"unitPrice":{precio},"deliveryDays":30,"paymentDays":60}}}}'
+        f'{cantidad}"unitPrice":{precio},"deliveryDays":30,"paymentDays":60}}}}'
     )
 
 
@@ -71,11 +74,13 @@ def oferta(precio: str = "12.50", quantity: int = 10) -> dict[str, Any]:
 
 @dataclass
 class Tarea:
-    """Respuesta con una Task. Con `tipo`, lleva un Artifact de acto con ese sobre y `cuerpo`."""
+    """Respuesta con una Task. Con `tipo`, lleva un Artifact de acto con ese sobre y `cuerpo`;
+    `sobre` cambia campos del eco del sobre."""
 
     estado: str = "TASK_STATE_COMPLETED"
     tipo: str | None = None
     cuerpo: str = "{}"
+    sobre: dict[str, Any] = field(default_factory=dict)
 
 
 def acto(tipo: str, cuerpo: str = "{}") -> Tarea:
@@ -96,13 +101,15 @@ class Llamada:
 
 @dataclass
 class Agente:
-    """Agente A2A guionizado: por turno, el primer paso responde a `SendMessage` y los demás a
-    cada `GetTask`, repitiendo el último. El eco del sobre sigue D-28."""
+    """Agente A2A guionizado: por turno, o por `(turno, attempt)` si el intento tiene guion
+    propio, el primer paso responde a `SendMessage` y los demás a cada `GetTask`, repitiendo el
+    último. El eco del sobre sigue D-28. La Task del intento n > 1 es `t<turno>.<n>`."""
 
     dsn: str
-    guion: dict[int, list[Any]]
+    guion: dict[Any, list[Any]]
     llamadas: list[Llamada] = field(default_factory=list)
     _turno: int = 0
+    _intento: int = 1
     _sondeo: int = 0
 
     async def __call__(self, request: Request) -> Response:
@@ -120,13 +127,15 @@ class Agente:
                 peticion["id"], '{"id":"x","status":{"state":"TASK_STATE_CANCELED"}}'
             )
         if metodo == "SendMessage":
-            self._turno = peticion["params"]["message"]["metadata"][URI_EXTENSION][
-                "turn"
-            ]
+            m = peticion["params"]["message"]
+            self._turno = m["metadata"][URI_EXTENSION]["turn"]
+            self._intento = m["parts"][0]["data"].get(
+                "attempt", 1
+            )  # solo en TURN_REQUEST
             self._sondeo = 0
         else:
             self._sondeo += 1
-        pasos = self.guion[self._turno]
+        pasos = self.guion.get((self._turno, self._intento)) or self.guion[self._turno]
         paso = pasos[min(self._sondeo, len(pasos) - 1)]
         return await self._responder(request.url.path, peticion["id"], metodo, paso)
 
@@ -154,6 +163,7 @@ class Agente:
             "turn": self._turno,
             "type": paso.tipo,
             "sender": RUTAS[ruta],
+            **paso.sobre,
         }
         artefactos = (
             f'[{{"artifactId":"a1","extensions":["{URI_EXTENSION}"],'
@@ -162,8 +172,9 @@ class Agente:
             if paso.tipo
             else "[]"
         )
+        sufijo = "" if self._intento == 1 else f".{self._intento}"
         task = (
-            f'{{"id":"t{self._turno}","contextId":"ctx-{RUTAS[ruta]}",'
+            f'{{"id":"t{self._turno}{sufijo}","contextId":"ctx-{RUTAS[ruta]}",'
             f'"status":{{"state":"{paso.estado}"}},"artifacts":{artefactos}}}'
         )
         return _rpc(id_rpc, f'{{"task":{task}}}' if metodo == "SendMessage" else task)
@@ -187,7 +198,7 @@ def _rpc(id_rpc: Any, resultado: str) -> Response:
 
 
 def preparar(
-    dsn: str, agentes: ServidorHttp, guion: dict[int, list[Any]], **cambios: Any
+    dsn: str, agentes: ServidorHttp, guion: dict[Any, list[Any]], **cambios: Any
 ) -> tuple[Entorno, str, Agente]:
     """Sesión en `NEGOTIATING` (`READY`): comprador en `/a2a/con.json`, vendedor en `otro`."""
     ent = entorno(dsn, agentes)
@@ -534,6 +545,253 @@ def test_ac_01_15_el_primer_fallo_aborta(
     cancelada = code in ("TURN_TIMEOUT", "TASK_INTERRUPTED") and con_task
     assert ("CancelTask" in agente.metodos()) == cancelada
     assert len(agente.envios()) == turno  # no hay reintento
+
+
+# --- Reintentos (CU-01 y CU-03, paso R; D-08, D-50, D-51) --------------------------------
+
+# `protocolo.md`, «Códigos de fallo»: los que puede dar un intento de turno.
+CATALOGO = {
+    "TASK_FAILED",
+    "TASK_REJECTED",
+    "TASK_CANCELED",
+    "TASK_INTERRUPTED",
+    "TURN_TIMEOUT",
+    "AGENT_UNREACHABLE",
+    "AGENT_ERROR",
+    "MISSING_ACT",
+    "MULTIPLE_ACTS",
+    "MISSING_FIELD",
+    "WRONG_TYPE",
+    "INVALID_FORMAT",
+    "UNKNOWN_VALUE",
+    "STATE_MISMATCH",
+    "OUT_OF_RANGE",
+    "PRECISION_EXCEEDED",
+    "UNKNOWN_FIELD",
+    "ACT_BODY_MISMATCH",
+    "ACT_NOT_ALLOWED",
+}
+# AC-01-19: `body.*` incluye `body` a secas (R-16, ACT_BODY_MISMATCH del cuerpo entero).
+RUTA_DE_FALLO = re.compile(r"task|envelope\..+|body(\..+)?")
+
+
+def intentos(turno: int, *pasos: list[Any]) -> dict[Any, list[Any]]:
+    """Guion con un paso por intento del turno; en el turno 2, el 1 es un `PROPOSE`."""
+    previo = {1: [acto("PROPOSE", oferta_json())]} if turno == 2 else {}
+    return {**previo, **{(turno, n): p for n, p in enumerate(pasos, 1)}}
+
+
+def envios_del_turno(agente: Agente, turno: int) -> list[Llamada]:
+    return [
+        ll
+        for ll in agente.envios()
+        if mensaje_de(ll)["metadata"][URI_EXTENSION]["turn"] == turno
+    ]
+
+
+def fallos_de(dsn: str) -> list[tuple[Any, ...]]:
+    return registro(
+        dsn, "SELECT turn, attempt, task_id, code, field FROM fallos ORDER BY id"
+    )
+
+
+@pytest.mark.parametrize("turno", [1, 2])
+@pytest.mark.parametrize(("pasos", "fallo", "con_task"), FALLOS)
+def test_ac_01_14_y_ac_03_19_cada_fallo_pasa_a_reintento(
+    dsn: str,
+    agentes: ServidorHttp,
+    turno: int,
+    pasos: list[Any],
+    fallo: tuple[str, str],
+    con_task: bool,
+) -> None:
+    """AC-01-14, AC-01-17, AC-01-18, AC-01-20 a AC-01-24, AC-01-27, AC-03-17 y AC-03-19.
+
+    AC-01-02, AC-03-03 y AC-03-18: el reintento lleva el `contextId` solo si el intento lo
+    obtuvo; en los dos turnos es el primero de la parte, así que no hay otro de antes."""
+    guion = intentos(turno, pasos, [acto("WITHDRAW")])
+    ent, sid, agente = preparar(
+        dsn,
+        agentes,
+        guion,
+        maxRetries=1,
+        turnTimeoutSeconds=2,
+        pollIntervalSeconds=1,
+    )
+    asyncio.run(negociar(ent, sid))
+
+    task_id = f"t{turno}" if con_task else None
+    code, campo = fallo
+    assert fallos_de(dsn) == [(turno, 1, task_id, code, campo)]
+    primero, segundo = envios_del_turno(agente, turno)
+    assert segundo.sesion[:2] == ("READY", None)
+    m1, m2 = mensaje_de(primero), mensaje_de(segundo)
+    assert m2["messageId"] not in (m1["messageId"], None)
+    assert "retryReason" not in cuerpo_de(primero)
+    assert {k: cuerpo_de(segundo)[k] for k in ("attempt", "retryReason")} == {
+        "attempt": 2,
+        "retryReason": [{"code": code, "field": campo}],
+    }
+    assert m2.get("referenceTaskIds") == ([task_id] if con_task else None)
+    parte = COMPRADOR if turno == 1 else VENDEDOR
+    assert m2.get("contextId") == (f"ctx-{parte}" if con_task else None)
+    # AC-01-18: tras el envío del reintento no se consulta la Task fallida.
+    despues = agente.llamadas[agente.llamadas.index(segundo) :]
+    assert all(
+        ll.peticion["params"].get("id") != task_id
+        for ll in despues
+        if ll.metodo == "GetTask"
+    )
+    cancelada = code in ("TURN_TIMEOUT", "TASK_INTERRUPTED") and con_task
+    assert ("CancelTask" in agente.metodos()) == cancelada
+    assert actos_aceptados(dsn)[-1][2:] == ("WITHDRAW", None, None, f"t{turno}.2")
+    s = sesion(dsn)
+    assert (s["estado"], s["turn"], s["attempt"]) == ("CLOSING", turno, 2)
+    assert s["resultado"]["outcome"] == "WITHDRAWN"
+
+
+@pytest.mark.parametrize("turno", [1, 2])
+def test_ac_01_15_reintentos_agotados_con_max_retries_2(
+    dsn: str, agentes: ServidorHttp, turno: int
+) -> None:
+    """Tres intentos fallidos: `lastFailure` es el del último; cada reintento lleva los fallos
+    y la Task, si la hubo, del intento anterior."""
+    guion = intentos(
+        turno,
+        [Tarea("TASK_STATE_FAILED")],
+        [MENSAJE],
+        [acto("WITHDRAW", '{"reason":5}')],
+    )
+    ent, sid, agente = preparar(dsn, agentes, guion, maxRetries=2)
+    asyncio.run(negociar(ent, sid))
+
+    t = f"t{turno}"
+    assert fallos_de(dsn) == [
+        (turno, 1, t, "TASK_FAILED", "task"),
+        (turno, 2, None, "MISSING_ACT", "task"),
+        (turno, 3, f"{t}.3", "WRONG_TYPE", "body.reason"),
+    ]
+    envios = envios_del_turno(agente, turno)
+    assert [cuerpo_de(e)["attempt"] for e in envios] == [1, 2, 3]
+    assert [cuerpo_de(e).get("retryReason") for e in envios] == [
+        None,
+        [{"code": "TASK_FAILED", "field": "task"}],
+        [{"code": "MISSING_ACT", "field": "task"}],
+    ]
+    assert [mensaje_de(e).get("referenceTaskIds") for e in envios] == [None, [t], None]
+    assert len({mensaje_de(e)["messageId"] for e in envios}) == 3
+    s = sesion(dsn)
+    assert (s["estado"], s["turn"], s["attempt"]) == ("CLOSING", turno, 3)
+    assert s["resultado"]["abortReason"] == "RETRIES_EXHAUSTED"
+    assert s["resultado"]["lastFailure"] == {
+        "code": "WRONG_TYPE",
+        "field": "body.reason",
+    }
+
+
+ACTOS_NO_VALIDOS = [
+    pytest.param(
+        1,
+        acto("PROPOSE", oferta_json(quantity=None)),
+        ("MISSING_FIELD", "body.offer.quantity"),
+        id="AC-01-12-sin-quantity",
+    ),
+    pytest.param(
+        1,
+        acto("PROPOSE", oferta_json("12.505")),
+        ("PRECISION_EXCEEDED", "body.offer.unitPrice"),
+        id="AC-01-12-precio",
+    ),
+    pytest.param(
+        1,
+        acto("PROPOSE", oferta_json(quantity="0")),
+        ("OUT_OF_RANGE", "body.offer.quantity"),
+        id="AC-01-12-quantity-0",
+    ),
+    pytest.param(
+        1,
+        acto("ACCEPT"),
+        ("ACT_NOT_ALLOWED", "envelope.type"),
+        id="AC-01-13-accept-en-turno-1",
+    ),
+    pytest.param(
+        1,
+        acto("WITHDRAW", oferta_json()),
+        ("ACT_BODY_MISMATCH", "body.offer"),
+        id="AC-01-29-withdraw-con-oferta",
+    ),
+    pytest.param(
+        1,
+        acto("WITHDRAW", '{"reason":5}'),
+        ("WRONG_TYPE", "body.reason"),
+        id="AC-01-30-reason",
+    ),
+    pytest.param(
+        2,
+        acto("ACCEPT", oferta_json("11")),
+        ("ACT_BODY_MISMATCH", "body.offer"),
+        id="AC-03-11-accept-con-otra-oferta",
+    ),
+    pytest.param(
+        2,
+        acto("WITHDRAW", oferta_json()),
+        ("ACT_BODY_MISMATCH", "body.offer"),
+        id="AC-03-11-withdraw-con-oferta",
+    ),
+    pytest.param(
+        2,
+        acto("COUNTEROFFER"),
+        ("ACT_BODY_MISMATCH", "body"),
+        id="AC-03-12-cuerpo-vacio",
+    ),
+    pytest.param(
+        2,
+        acto("WITHDRAW", '{"reason":5}'),
+        ("WRONG_TYPE", "body.reason"),
+        id="AC-03-13-reason",
+    ),
+    pytest.param(
+        2,
+        Tarea(
+            "TASK_STATE_COMPLETED",
+            "PROPOSE",
+            oferta_json(quantity="0"),
+            {"sender": COMPRADOR},
+        ),
+        ("STATE_MISMATCH", "envelope.sender"),
+        id="AC-03-20-sobre-cuerpo-y-coherencia",
+    ),
+]
+
+
+@pytest.mark.parametrize(("turno", "paso", "primero"), ACTOS_NO_VALIDOS)
+def test_ac_01_19_actos_no_validos_pasan_a_reintento(
+    dsn: str,
+    agentes: ServidorHttp,
+    turno: int,
+    paso: Tarea,
+    primero: tuple[str, str],
+) -> None:
+    """AC-01-12, AC-01-13, AC-01-19, AC-01-29, AC-01-30, AC-03-11 a AC-03-13 y AC-03-20:
+    el `retryReason` repite los fallos registrados, en el orden de D-61, y agotados los
+    reintentos `lastFailure` es el primero."""
+    guion = intentos(turno, [paso], [paso])
+    ent, sid, agente = preparar(dsn, agentes, guion, maxRetries=1)
+    asyncio.run(negociar(ent, sid))
+
+    registrados = fallos_de(dsn)
+    del_primero = [(c, f) for _, a, _, c, f in registrados if a == 1]
+    assert del_primero[0] == primero
+    assert [(t, a) for t, a, *_ in registrados] == [(turno, 1)] * len(del_primero) + [
+        (turno, 2)
+    ] * len(del_primero)
+    assert all(c in CATALOGO and RUTA_DE_FALLO.fullmatch(f) for c, f in del_primero)
+    _, segundo = envios_del_turno(agente, turno)
+    assert cuerpo_de(segundo)["retryReason"] == [
+        {"code": c, "field": f} for c, f in del_primero
+    ]
+    s = sesion(dsn)
+    assert s["resultado"]["lastFailure"] == {"code": primero[0], "field": primero[1]}
 
 
 def test_ac_01_24_error_de_transporte_en_get_task_sigue_sondeando(
