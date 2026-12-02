@@ -4,7 +4,7 @@ Este capítulo explica lo implementado del protocolo: las peticiones del comprad
 
 \section{Peticiones del comprador}
 
-El coordinador del comprador es cliente A2A del orquestador (D-87). Le envía sus peticiones en el Message de \texttt{SendMessage}, y el orquestador responde siempre con una Task. Están implementados \texttt{OPEN\_ROUND}, solo en su primera ronda, y \texttt{RESOLVE\_HOLDS}.
+El coordinador del comprador es cliente A2A del orquestador (D-87). Le envía sus peticiones en el Message de \texttt{SendMessage}, y el orquestador responde siempre con una Task. Están implementados \texttt{OPEN\_ROUND}, en la primera ronda y en las siguientes, y \texttt{RESOLVE\_HOLDS}.
 
 \subsection{Autenticación}
 
@@ -36,6 +36,30 @@ Si la petición es válida, la Task empieza en \texttt{TASK\_STATE\_WORKING} y s
       "started": false, "failedPartyId": "vendedor-2" } ] }
 \end{verbatim}
 
+\subsection{Rondas siguientes}
+
+Para abrir otra ronda de la misma petición, el coordinador envía un \texttt{OPEN\_ROUND} con el \texttt{requestId} que recibió en la primera (D-83). Lleva solo las partidas que quiere renegociar; las que siguen en \texttt{HELD} se mantienen sin cambios (D-79). El cuerpo es el de la primera ronda, con un campo más:
+
+\begin{verbatim}
+{ "requestId": "...",
+  "sessions": [ { "itemId": "partida-2", "config": { ... } } ] }
+\end{verbatim}
+
+Antes de aceptarla, el orquestador lee el registro de la petición y el estado de sus sesiones, y comprueba:
+\begin{itemize}
+  \item que la petición existe y su comprador es el \texttt{sender} (\texttt{UNKNOWN\_REQUEST}, AC-04-14);
+  \item que ninguna sesión de la petición sigue en \texttt{CREATED} o \texttt{NEGOTIATING}: la ronda anterior tiene que haber terminado (\texttt{ROUND\_CONFLICT} en \texttt{body.requestId}, D-100, AC-04-15);
+  \item que ningún \texttt{itemId} es el de una sesión en \texttt{HELD}, ni el de una en \texttt{CLOSING} o \texttt{CLOSED} con \texttt{AGREEMENT}, porque daría dos acuerdos para la misma partida (\texttt{ROUND\_CONFLICT} en \texttt{body.sessions.<i>.itemId}, D-100, D-105, AC-04-16, AC-04-26).
+\end{itemize}
+
+Para renegociar una partida en \texttt{HELD}, el coordinador la libera antes con \texttt{RESOLVE\_HOLDS}. Una partida cerrada con \texttt{NO\_AGREEMENT}, \texttt{WITHDRAWN}, \texttt{ABORTED} o \texttt{RELEASED}, o que no llegó a empezar, se puede volver a pedir.
+
+Si todo es correcto, la ronda recibe el número siguiente. En el registro de la petición queda con sus sesiones nuevas y, como partidas mantenidas, las sesiones de la petición que siguen en \texttt{HELD} (AC-04-04). La Task y el Artifact tienen la misma forma que en la primera ronda: \texttt{round} lleva el número de la nueva y \texttt{sessions}, solo sus sesiones.
+
+La petición y sus sesiones se leen en una sola consulta, así que se comprueba siempre una foto coherente. La ronda se añade con una escritura condicionada a la versión del registro de la petición. Si dos \texttt{OPEN\_ROUND} de la misma petición llegan a la vez, solo uno puede escribir. El otro deshace su transacción, vuelve a leer y se evalúa de nuevo: como la ronda que entró sigue en curso, se rechaza con \texttt{ROUND\_CONFLICT} (flujo 6a, D-101, AC-04-20).
+
+\texttt{RESOLVE\_HOLDS} no cambia la versión de la petición. Si resuelve una partida justo entre la lectura y la escritura de una ronda nueva, esa partida puede quedar anotada como mantenida aunque ya haya salido de \texttt{HELD}. Solo afecta a la lista \texttt{mantenidas}, que sirve para la traza (D-83): ninguna sesión cambia por ello. CU-04 solo exige la versión en \texttt{OPEN\_ROUND} y en las salidas de \texttt{CREATED}.
+
 \subsection{Rechazos}
 
 Una petición con fallos no crea nada: la Task termina en \texttt{TASK\_STATE\_REJECTED} y su mensaje de estado lleva todos los fallos, ordenados por ruta (D-89, D-101). Los índices se ordenan como números, así que \texttt{sessions.2} va antes que \texttt{sessions.10}.
@@ -52,12 +76,17 @@ Una petición con fallos no crea nada: la Task termina en \texttt{TASK\_STATE\_R
   \texttt{MISSING\_FIELD} \newline \texttt{WRONG\_TYPE} \newline \texttt{UNKNOWN\_VALUE} \newline \texttt{UNKNOWN\_FIELD} & Fallos de estructura del sobre o del cuerpo. \\
   \texttt{INVALID\_CONFIG} & Una configuración incumple sus restricciones, hay un \texttt{itemId} repetido, el \texttt{BUYER} cambia entre sesiones o un origen no está permitido (D-102, D-129). \\
   \texttt{NOT\_AUTHORIZED} & El \texttt{sender} no es la identidad autenticada o no es el \texttt{BUYER} de las sesiones (D-102, D-128). \\
-  \texttt{UNKNOWN\_REQUEST} & Un \texttt{OPEN\_ROUND} lleva \texttt{requestId}. Es un límite de esta versión, que no implementa la ronda 2. \\
+  \texttt{UNKNOWN\_REQUEST} & El \texttt{requestId} no existe o es de otro comprador (D-102). \\
+  \texttt{ROUND\_CONFLICT} & La ronda anterior no ha terminado, o se pide una partida en \texttt{HELD} o ya confirmada (D-100, D-105). \\
 \end{tabular}
 
 El mensaje de estado lleva un sobre con \texttt{sender = ORCHESTRATOR}. Si no se pudo leer un \texttt{type} de petición válido, va sin sobre, porque no hay un valor correcto que poner (D-106).
 
 Si el \texttt{sender} falta o no es una cadena, la petición lleva solo ese fallo en \texttt{envelope.sender}. Sin comprador no hay con quién comparar: no se añade \texttt{UNKNOWN\_REQUEST} ni \texttt{NOT\_AUTHORIZED}. Los demás fallos de estructura y los de configuración sí aparecen (D-134, AC-04-32).
+
+Cada ruta lleva un solo fallo. Si un \texttt{itemId} repetido es además el de una partida en \texttt{HELD} o confirmada, su segunda aparición lleva solo \texttt{INVALID\_CONFIG}; la primera lleva \texttt{ROUND\_CONFLICT} (D-140).
+
+La entrada del registro de peticiones de un rechazo con un \texttt{requestId} válido lleva ese \texttt{requestId} y, como ronda, la última abierta, porque la nueva no llega a existir (D-139). Si el \texttt{requestId} falla, la entrada no lleva ninguno de los dos.
 
 \subsection{Peticiones repetidas}
 

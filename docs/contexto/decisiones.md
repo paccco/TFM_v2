@@ -970,3 +970,15 @@ Decisiones tomadas al implementar CU-01 y CU-03 en `feature/turnos`.
 - **Decisión:** en R-08, la oferta de un sobre `ACCEPT` se normaliza con todas las reglas corregibles de la oferta (R-05, R-09 a R-12) antes de compararla con la vigente. Si queda algún fallo no corregible, es R-14. Se registra una sola coerción, `ACT_BODY_MISMATCH` en `body.offer`, con la oferta recibida como valor original y `null` como valor corregido. Las correcciones internas de la oferta no se registran aparte. Precisa D-73 y R-08.
 - **Motivo:** la oferta se descarta entera; lo que importa en la traza es que se descartó y cuál era.
 - **Descartado:** normalizar solo el formato de los valores; registrar cada corrección interna.
+
+### D-139 · Ronda de un `OPEN_ROUND` rechazado en el registro de peticiones
+- **Fecha:** 2026-12
+- **Decisión:** la entrada de un `OPEN_ROUND` rechazado con un `requestId` válido lleva como ronda la última ronda abierta de la petición en el momento de recibirlo, como D-118. Si el `requestId` falta, falla o no se pudo leer, la entrada no lleva ronda ni `requestId`. Precisa D-89.
+- **Motivo:** la ronda nueva no llega a existir; la última abierta sitúa el rechazo en la secuencia de la compraventa (D-83).
+- **Descartado:** no guardar ronda; guardar el número de la ronda que se habría creado.
+
+### D-140 · `INVALID_CONFIG` gana sobre `ROUND_CONFLICT`
+- **Fecha:** 2026-12
+- **Decisión:** en `OPEN_ROUND`, una entrada de `sessions` cuyo `itemId` ya lleva `INVALID_CONFIG` por repetido (D-102) no lleva además `ROUND_CONFLICT` en `body.sessions.<i>.itemId`, aunque coincida con una sesión de la petición en `HELD`, o en `CLOSING` o `CLOSED` con `AGREEMENT`. La primera aparición se comprueba como siempre. Cada ruta lleva un solo fallo en `rejections`. Precisa D-100 y D-105.
+- **Motivo:** el coordinador tiene que quitar antes la entrada repetida; un segundo código en la misma ruta no le dice nada útil. Mismo criterio que D-135.
+- **Descartado:** los dos fallos en la misma ruta.

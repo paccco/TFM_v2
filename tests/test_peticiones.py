@@ -256,12 +256,21 @@ def test_cuerpo_sin_sessions_o_con_lista_vacia() -> None:
     assert fallos_de([1]) == [("WRONG_TYPE", "body")]
 
 
-def test_limite_requestid_siempre_se_rechaza() -> None:
-    """AC-04-14, con el límite de v0.1.0: exista o no la petición, y sea de quien sea."""
-    assert fallos_de({**cuerpo(), "requestId": "cualquiera"}) == [
-        ("UNKNOWN_REQUEST", "body.requestId")
-    ]
+def test_ronda_2_requestid_se_comprueba_despues_contra_la_base_de_datos() -> None:
+    """CU-04 paso 4: la validación no rechaza un `requestId` cadena; lo pasa para AC-04-14."""
+    v = validar(mensaje({**cuerpo(), "requestId": "cualquiera"}))
+    assert v.fallos == []
+    assert v.request_id == "cualquiera"
     assert fallos_de({**cuerpo(), "requestId": 1}) == [("WRONG_TYPE", "body.requestId")]
+
+
+def test_ronda_2_sin_sender_valido_no_hay_requestid_que_comprobar() -> None:
+    """D-134: con `sender` fallido no se comprueba el `requestId` (ni UNKNOWN_REQUEST)."""
+    v = validar(mensaje({**cuerpo(), "requestId": "r"}, sobre={"type": "OPEN_ROUND"}))
+    assert v.request_id is None
+    assert ("UNKNOWN_REQUEST", "body.requestId") not in [
+        (f.code, f.field) for f in v.fallos
+    ]
 
 
 def test_ac_04_13_item_repetido_rechaza_cada_aparicion_posterior() -> None:

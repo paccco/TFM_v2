@@ -472,13 +472,14 @@ cualquier código produce rechazo.
   `SESSION_CLOSE`), parte, `turn`, instante, resultado (enviado o
   fallido) y, según el caso, `taskId` y estado de la Task, indicación de
   Message o `code` del fallo.
-- **Petición del comprador** (D-89, D-98, D-103, D-109, D-118, D-128): tipo,
-  `requestId`, ronda, `sender`, identidad autenticada, `messageId`, `taskId`
-  de la Task de la petición, resultado (aceptada o rechazada), códigos de
-  rechazo e instante. El tipo y el `sender` solo figuran si se pudieron leer,
-  y `requestId` falta en un rechazo de ronda 1 o si no es válido. En
-  `RESOLVE_HOLDS`, la ronda es la última abierta de la petición, y falta
-  si el `requestId` no es válido. Un duplicado no deja entrada. El par
+- **Petición del comprador** (D-89, D-98, D-103, D-109, D-118, D-128, D-139):
+  tipo, `requestId`, ronda, `sender`, identidad autenticada, `messageId`,
+  `taskId` de la Task de la petición, resultado (aceptada o rechazada),
+  códigos de rechazo e instante. El tipo y el `sender` solo figuran si se
+  pudieron leer, y `requestId` falta en un rechazo de ronda 1 o si no es
+  válido. En `RESOLVE_HOLDS` y en un `OPEN_ROUND` rechazado con `requestId`,
+  la ronda es la última abierta de la petición, y falta si el `requestId` no
+  es válido. Un duplicado no deja entrada. El par
   `sender` + `messageId` es único entre las entradas cuyo `sender` es su
   identidad.
 

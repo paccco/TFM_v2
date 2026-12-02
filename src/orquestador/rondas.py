@@ -5,7 +5,7 @@ en una transacción (D-63, D-97) y `comprobar_sesion` saca cada sesión de `CREA
 """
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import uuid4
 
@@ -23,8 +23,10 @@ from orquestador.peticiones import (
     MEDIA_RESULTADO,
     OPEN_ROUND,
     URI_EXTENSION,
+    Fallo,
     Origen,
     PeticionValidada,
+    clave_de_ruta,
     origen,
 )
 
@@ -61,15 +63,14 @@ class _PeticionCambiada(Exception):
 async def recibir_peticion(
     entorno: Entorno, mensaje: Message, validada: PeticionValidada, identidad: str
 ) -> Recepcion:
-    """Escribe el rechazo o la aceptación de una petición ya validada (CU-04, pasos 3 a 6,
-    flujos 3a a 5a)."""
+    """Escribe el rechazo o la aceptación de una petición ya validada (CU-04, pasos 4 a 6,
+    flujos 3a a 5a, 6a y 6c)."""
     try:
-        if validada.fallos:
-            task = await rechazar(entorno, mensaje, validada, identidad)
-            return Recepcion(task, [])
         while True:
             try:
                 return await _aceptar(entorno, mensaje, validada, identidad)
+            except _PeticionCambiada:
+                pass  # Flujo 6a, D-101: otra ronda se adelantó; se relee y se vuelve al paso 4.
             except psycopg.errors.UniqueViolation as error:
                 if error.diag.constraint_name == INDICE_DUPLICADOS:
                     raise
@@ -150,19 +151,111 @@ async def rechazar(
     return task
 
 
+@dataclass(frozen=True)
+class PeticionLeida:
+    """Registro de petición y sus sesiones (`itemId`, `sessionId`, estado, `outcome`), leídos
+    en una sola sentencia para que sean coherentes entre sí."""
+
+    version: int
+    rondas: list[dict[str, Any]]
+    sesiones: list[list[str | None]]
+
+
+async def leer_peticion(
+    c: psycopg.AsyncConnection[Any], request_id: str, comprador: str
+) -> PeticionLeida | None:
+    """La petición, o None si no existe o es de otro comprador (D-102, D-134). Se compara
+    como texto: un `requestId` que no es un UUID no existe."""
+    cursor = await c.execute(
+        """
+        SELECT p.version, p.rondas, coalesce(
+            (SELECT jsonb_agg(jsonb_build_array(s.item_id, s.session_id, s.estado,
+                                                s.resultado->>'outcome') ORDER BY s.item_id)
+             FROM sesiones s WHERE s.request_id = p.request_id), '[]')
+        FROM peticiones p WHERE p.request_id::text = %s AND p.comprador = %s
+        """,
+        (request_id, comprador),
+    )
+    fila = await cursor.fetchone()
+    return None if fila is None else PeticionLeida(*fila)
+
+
+def _conflictos(
+    leida: PeticionLeida, validada: PeticionValidada
+) -> tuple[list[Fallo], list[dict[str, str | None]]]:
+    """Paso 4: `ROUND_CONFLICT` (D-100, D-105) y las partidas mantenidas, las sesiones de la
+    petición en `HELD` (D-79, D-83)."""
+    fallos: list[Fallo] = []
+    if any(estado in ("CREATED", "NEGOTIATING") for _, _, estado, _ in leida.sesiones):
+        fallos.append(Fallo("ROUND_CONFLICT", "body.requestId"))
+    ocupados = {
+        item
+        for item, _, estado, outcome in leida.sesiones
+        if estado == "HELD"
+        or (estado in ("CLOSING", "CLOSED") and outcome == "AGREEMENT")
+    }
+    con_fallo = {f.field for f in validada.fallos}
+    for i, item in enumerate(validada.items):
+        ruta = f"body.sessions.{i}.itemId"
+        # D-140: un `itemId` repetido ya lleva `INVALID_CONFIG`; un fallo por ruta.
+        if item in ocupados and ruta not in con_fallo:
+            fallos.append(Fallo("ROUND_CONFLICT", ruta))
+    mantenidas = [
+        {"itemId": item, "sessionId": sid}
+        for item, sid, estado, _ in leida.sesiones
+        if estado == "HELD"
+    ]
+    return fallos, mantenidas
+
+
 async def _aceptar(
     entorno: Entorno, mensaje: Message, validada: PeticionValidada, identidad: str
 ) -> Recepcion:
-    """Paso 6: petición, sesiones, Task y entrada en una sola transacción (AC-04-03)."""
-    request_id = str(uuid4())
+    """Pasos 4 y 6: comprobación contra la base de datos y, sin fallos, petición, sesiones,
+    Task y entrada en una sola transacción (AC-04-03). Con fallos, el rechazo (flujo 4a)."""
+    fallos = list(validada.fallos)
+    request_id = validada.request_id
+    leida = None
+    async with await conectar(entorno.dsn) as c:
+        if request_id is not None:
+            leida = await leer_peticion(c, request_id, identidad)
+            if leida is None:
+                fallos.append(Fallo("UNKNOWN_REQUEST", "body.requestId"))
+                request_id = None
+        mantenidas: list[dict[str, str | None]] = []
+        if leida is not None:
+            conflictos, mantenidas = _conflictos(leida, validada)
+            fallos += conflictos
+        if not fallos:
+            return await _escribir_ronda(
+                c, entorno, mensaje, validada, identidad, request_id, leida, mantenidas
+            )
+    # D-139: con `requestId` válido, la entrada lleva la última ronda abierta.
+    ultima = leida.rondas[-1]["numero"] if leida is not None else None
+    ordenados = replace(validada, fallos=sorted(fallos, key=clave_de_ruta))
+    task = await rechazar(entorno, mensaje, ordenados, identidad, request_id, ultima)
+    return Recepcion(task, [])
+
+
+async def _escribir_ronda(
+    c: psycopg.AsyncConnection[Any],
+    entorno: Entorno,
+    mensaje: Message,
+    validada: PeticionValidada,
+    identidad: str,
+    request_id: str | None,
+    leida: PeticionLeida | None,
+    mantenidas: list[dict[str, str | None]],
+) -> Recepcion:
+    """Paso 6. Ronda 1: `requestId` nuevo (D-83). Ronda ≥ 2: la siguiente, añadida con
+    escritura condicional por versión (D-63, D-101)."""
     task_id = str(uuid4())
-    # Ronda 1 (D-83): `requestId` nuevo; la ronda ≥ 2 llega con feature/varias-sesiones.
-    ronda = 1
+    ronda = 1 if leida is None else leida.rondas[-1]["numero"] + 1
     sesiones = [(str(uuid4()), s) for s in validada.sesiones]
     registro_ronda = {
         "numero": ronda,
         "sesiones": [{"itemId": s.item_id, "sessionId": i} for i, s in sesiones],
-        "mantenidas": [],
+        "mantenidas": mantenidas,
         "taskId": task_id,
     }
     task = Task(
@@ -170,45 +263,54 @@ async def _aceptar(
         context_id=str(uuid4()),
         status=TaskStatus(state=TaskState.TASK_STATE_WORKING),
     )
-    async with await conectar(entorno.dsn) as c:
+    if leida is None:
+        request_id = str(uuid4())
         await c.execute(
             "INSERT INTO peticiones (request_id, comprador, version, rondas)"
             " VALUES (%s, %s, 1, %s)",
             (request_id, validada.sender, Jsonb([registro_ronda])),
         )
-        for session_id, sesion in sesiones:
-            await c.execute(
-                """
-                INSERT INTO sesiones (session_id, request_id, ronda, item_id, config, version,
-                                      instancia, estado)
-                VALUES (%s, %s, %s, %s, %s, 1, %s, 'CREATED')
-                """,
-                (
-                    session_id,
-                    request_id,
-                    ronda,
-                    sesion.item_id,
-                    Jsonb(sesion.config),
-                    entorno.instancia,
-                ),
-            )
-            await c.execute(
-                f"UPDATE sesiones SET arrendamiento_hasta = {FIN_ARRENDAMIENTO}"
-                " WHERE session_id = %s",
-                (session_id,),
-            )
-        await insertar_task(c, task, identidad)
-        await anotar_entrada(
-            c,
-            validada,
-            identidad,
-            mensaje.message_id,
-            task_id,
-            "ACEPTADA",
-            [],
-            request_id,
-            ronda,
+    else:
+        cursor = await c.execute(
+            "UPDATE peticiones SET version = version + 1, rondas = rondas || %s"
+            " WHERE request_id = %s AND version = %s",
+            (Jsonb([registro_ronda]), request_id, leida.version),
         )
+        if cursor.rowcount == 0:
+            raise _PeticionCambiada  # flujo 6a: se deshace la transacción entera
+    for session_id, sesion in sesiones:
+        await c.execute(
+            """
+            INSERT INTO sesiones (session_id, request_id, ronda, item_id, config, version,
+                                  instancia, estado)
+            VALUES (%s, %s, %s, %s, %s, 1, %s, 'CREATED')
+            """,
+            (
+                session_id,
+                request_id,
+                ronda,
+                sesion.item_id,
+                Jsonb(sesion.config),
+                entorno.instancia,
+            ),
+        )
+        await c.execute(
+            f"UPDATE sesiones SET arrendamiento_hasta = {FIN_ARRENDAMIENTO}"
+            " WHERE session_id = %s",
+            (session_id,),
+        )
+    await insertar_task(c, task, identidad)
+    await anotar_entrada(
+        c,
+        validada,
+        identidad,
+        mensaje.message_id,
+        task_id,
+        "ACEPTADA",
+        [],
+        request_id,
+        ronda,
+    )
     return Recepcion(task, [i for i, _ in sesiones])
 
 
