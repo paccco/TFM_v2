@@ -1,0 +1,60 @@
+\chapter{Lanzar una negociación}
+
+Esta versión incluye dos agentes de ejemplo con estrategias fijas y sin modelo de lenguaje, en el paquete \texttt{agentes}. Sirven para ver una negociación completa en local. Se sustituirán por agentes con LangGraph.
+
+\begin{itemize}
+  \item \textbf{Vendedor} (\texttt{agentes.vendedor}): a cada turno responde con \texttt{COUNTEROFFER} a 12.5 por unidad.
+  \item \textbf{Comprador} (\texttt{agentes.comprador}): en un mismo proceso están el negociador y el coordinador (D-80). El negociador abre con \texttt{PROPOSE} a 10 por unidad y acepta la contraoferta con \texttt{ACCEPT}. El coordinador, al arrancar, envía al orquestador un \texttt{OPEN\_ROUND} con una sesión. Cuando recibe \texttt{AGREEMENT\_HELD}, espera un segundo, que simula la aprobación del usuario, y confirma el acuerdo con \texttt{RESOLVE\_HOLDS}.
+\end{itemize}
+
+La sesión que abre el coordinador negocia 10 kg del producto \texttt{p1} en euros, con \texttt{validationMode = STRICT} y \texttt{maxRetries = 0}, como exigen los límites de esta versión (capítulo «Configuración»). El resto de parámetros toma su valor por defecto.
+
+\section{Variables de los agentes}
+
+\begin{tabular}{lp{6.2cm}}
+  \textbf{Variable} & \textbf{Contenido} \\
+  \texttt{VENDEDOR\_ID} & \texttt{partyId} del vendedor. \\
+  \texttt{VENDEDOR\_URL} & URL pública del vendedor, sin barra final. \\
+  \texttt{VENDEDOR\_PUERTO} & Puerto de escucha del vendedor. \\
+  \texttt{COMPRADOR\_ID} & \texttt{partyId} del comprador. Debe ser el de su token en \texttt{ORQUESTADOR\_TOKENS}. \\
+  \texttt{COMPRADOR\_URL} & URL pública del comprador, sin barra final. \\
+  \texttt{COMPRADOR\_PUERTO} & Puerto de escucha del comprador. \\
+  \texttt{COMPRADOR\_TOKEN} & Token con el que el coordinador se autentica ante el orquestador (D-128). \\
+  \texttt{COMPRADOR\_VENDEDOR\_ID} & \texttt{partyId} del vendedor, para la configuración de la sesión. \\
+  \texttt{COMPRADOR\_VENDEDOR\_TARJETA} & URL de la AgentCard del vendedor. \\
+  \texttt{ORQUESTADOR\_URL} & URL del orquestador. La usa el coordinador. \\
+\end{tabular}
+
+Los agentes escuchan solo en \texttt{127.0.0.1} y no piden credencial al orquestador.
+
+\section{Pasos}
+
+Un ejemplo en un solo equipo, con el orquestador en el puerto 8000, el vendedor en el 8001 y el comprador en el 8002. Cada proceso va en su propia terminal, con las variables definidas.
+
+\begin{enumerate}
+  \item Levanta PostgreSQL: \texttt{docker compose up -d --wait}.
+  \item Arranca el orquestador (capítulo «Configuración») con el token del comprador y los orígenes de los dos agentes:
+\begin{verbatim}
+ORQUESTADOR_TOKENS=comprador-1=<token>
+ORQUESTADOR_ORIGENES_AGENTES=http://127.0.0.1:8001,
+                             http://127.0.0.1:8002
+\end{verbatim}
+  Los dos orígenes van en una sola línea; aquí se parten para que quepan.
+  \item Arranca el vendedor: \texttt{uv run python -m agentes.vendedor}.
+  \item Arranca el comprador: \texttt{uv run python -m agentes.comprador}. En cuanto sirve su AgentCard, el coordinador envía el \texttt{OPEN\_ROUND}.
+\end{enumerate}
+
+El comprador debe arrancar el último: su \texttt{OPEN\_ROUND} necesita que el orquestador y la AgentCard del vendedor ya respondan. Si el orquestador rechaza la petición, el comprador termina con un error que muestra la Task rechazada.
+
+\section{Qué se ve}
+
+En unos segundos, la sesión recorre tres turnos y acaba en \texttt{CLOSED} con \texttt{outcome = AGREEMENT}:
+
+\begin{enumerate}
+  \item Turno 1: el comprador propone 10 por unidad.
+  \item Turno 2: el vendedor contraoferta a 12.5.
+  \item Turno 3: el comprador acepta. La sesión pasa a \texttt{HELD} y las dos partes reciben \texttt{AGREEMENT\_HELD}.
+  \item El coordinador confirma con \texttt{RESOLVE\_HOLDS}. Las dos partes reciben \texttt{SESSION\_CLOSE} con la oferta acordada.
+\end{enumerate}
+
+Cómo consultar el resultado y el detalle se explica en el capítulo «Leer el resultado». Los procesos siguen escuchando al terminar; se paran con Ctrl+C.
