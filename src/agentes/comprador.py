@@ -1,0 +1,137 @@
+"""Comprador con estrategia fija: coordinador mínimo y negociador (D-80, D-87; `roadmap.md`, H1).
+
+El negociador abre a 10 €/kg con `PROPOSE` y acepta la contraoferta con `ACCEPT`. El
+coordinador es cliente A2A del orquestador: al arrancar envía `OPEN_ROUND` con una sesión
+(`STRICT`, `maxRetries = 0`, límites de v0.1.0) y, al recibir `AGREEMENT_HELD`, confirma la
+sesión con `RESOLVE_HOLDS`.
+
+Arranque: `uv run python -m agentes.comprador`, con `COMPRADOR_ID`, `COMPRADOR_URL`,
+`COMPRADOR_PUERTO`, `COMPRADOR_TOKEN` (D-128), `COMPRADOR_VENDEDOR_ID`,
+`COMPRADOR_VENDEDOR_TARJETA` y `ORQUESTADOR_URL`.
+"""
+
+import asyncio
+import os
+from typing import Any
+from uuid import uuid4
+
+import httpx
+from a2a.client import Client, ClientConfig, create_client
+from a2a.types.a2a_pb2 import Message, Part, SendMessageRequest, TaskState
+from google.protobuf.json_format import MessageToDict, ParseDict
+from google.protobuf.struct_pb2 import Value
+
+from agentes import Ejecutor, oferta, servidor
+from orquestador.peticiones import MEDIA_PETICION, URI_EXTENSION
+
+PRECIO_APERTURA = 10.0
+# shortcut: el usuario aprueba siempre tras una pausa fija (D-78); H3 pide la aprobación real.
+ESPERA_APROBACION = 1.0
+
+
+def estrategia(
+    sobre: dict[str, Any], datos: dict[str, Any]
+) -> tuple[str, dict[str, Any]]:
+    """Turno 1: `PROPOSE` (D-47). Después acepta la última oferta del vendedor (D-42)."""
+    if sobre["turn"] == 1:
+        return "PROPOSE", {"offer": oferta(datos["fixedTerms"], PRECIO_APERTURA)}
+    return "ACCEPT", {}
+
+
+class Coordinador:
+    """Guarda su propio estado de la petición (D-80): solo el `requestId`."""
+
+    def __init__(self, cliente: Client, party_id: str) -> None:
+        self._cliente = cliente
+        self._party_id = party_id
+        self._request_id: str | None = None
+        self._abierta = asyncio.Event()
+        self._confirmaciones: set[asyncio.Task[None]] = set()
+
+    async def abrir_ronda(self, config: dict[str, Any]) -> None:
+        resultado = await self._pedir(
+            "OPEN_ROUND", {"sessions": [{"itemId": "partida-1", "config": config}]}
+        )
+        self._request_id = resultado["requestId"]
+        self._abierta.set()
+
+    async def aviso(self, sobre: dict[str, Any], datos: dict[str, Any]) -> None:
+        """`AGREEMENT_HELD` se responde enseguida; la confirmación va aparte (D-64)."""
+        if sobre["type"] == "AGREEMENT_HELD":
+            tarea = asyncio.create_task(self._confirmar(sobre["sessionId"]))
+            self._confirmaciones.add(tarea)
+            tarea.add_done_callback(self._confirmaciones.discard)
+
+    async def _confirmar(self, session_id: str) -> None:
+        await asyncio.sleep(ESPERA_APROBACION)
+        await self._abierta.wait()
+        await self._pedir(
+            "RESOLVE_HOLDS",
+            {"requestId": self._request_id, "confirm": [session_id], "release": []},
+        )
+
+    async def _pedir(self, tipo: str, cuerpo: dict[str, Any]) -> dict[str, Any]:
+        """Petición del comprador (D-103): sobre sin `sessionId` ni `turn` (D-93)."""
+        mensaje = Message(message_id=str(uuid4()), extensions=[URI_EXTENSION])
+        ParseDict(
+            {URI_EXTENSION: {"type": tipo, "sender": self._party_id}}, mensaje.metadata
+        )
+        valor = Value()
+        ParseDict(cuerpo, valor)
+        mensaje.parts.append(Part(data=valor, media_type=MEDIA_PETICION))
+        async for respuesta in self._cliente.send_message(
+            SendMessageRequest(message=mensaje)
+        ):
+            task = respuesta.task
+        if task.status.state != TaskState.TASK_STATE_COMPLETED:
+            raise RuntimeError(f"{tipo} no completado: {MessageToDict(task.status)}")
+        return MessageToDict(task.artifacts[0].parts[0].data)
+
+
+async def _main() -> None:
+    party_id = os.environ["COMPRADOR_ID"]
+    config = {
+        "fixedTerms": {"productId": "p1", "unit": "kg", "currency": "EUR"},
+        "parties": [
+            {
+                "partyId": party_id,
+                "role": "BUYER",
+                "agentCardUrl": f"{os.environ['COMPRADOR_URL']}/.well-known/agent-card.json",
+            },
+            {
+                "partyId": os.environ["COMPRADOR_VENDEDOR_ID"],
+                "role": "SELLER",
+                "agentCardUrl": os.environ["COMPRADOR_VENDEDOR_TARJETA"],
+            },
+        ],
+        "openingPartyId": party_id,
+        "validationMode": "STRICT",
+        "maxRetries": 0,
+    }
+    cabeceras = {
+        "Authorization": f"Bearer {os.environ['COMPRADOR_TOKEN']}",  # D-128
+        "A2A-Extensions": URI_EXTENSION,  # D-103
+    }
+    # El `OPEN_ROUND` espera a las AgentCards: hasta `turnTimeoutSeconds` (60 s por defecto).
+    async with httpx.AsyncClient(headers=cabeceras, timeout=90) as http:
+        cliente = await create_client(
+            os.environ["ORQUESTADOR_URL"],
+            ClientConfig(streaming=False, httpx_client=http),
+        )
+        coordinador = Coordinador(cliente, party_id)
+        negociador = servidor(
+            "COMPRADOR", Ejecutor(party_id, estrategia, coordinador.aviso)
+        )
+        sirviendo = asyncio.create_task(negociador.serve())
+        while not negociador.started:
+            await asyncio.sleep(0.05)
+        await coordinador.abrir_ronda(config)
+        await sirviendo
+
+
+def main() -> None:
+    asyncio.run(_main())
+
+
+if __name__ == "__main__":
+    main()

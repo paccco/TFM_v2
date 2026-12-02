@@ -1,0 +1,45 @@
+\chapter{Pruebas}
+
+Las pruebas se escriben antes que el código y cada criterio de aceptación de una tarjeta tiene al menos una (\texttt{AC-cc-nn}). Se ejecutan con \texttt{uv run pytest} y necesitan PostgreSQL levantado con \texttt{docker compose up -d --wait}.
+
+\section{Qué es real y qué se simula}
+
+\begin{itemize}
+  \item \textbf{PostgreSQL es real.} Cada prueba trabaja en un esquema propio, \texttt{pruebas\_orquestador}, que se borra y se crea de nuevo. No toca los datos de desarrollo.
+  \item \textbf{HTTP es real.} Un servidor de pruebas sirve las AgentCards y, en la ruta \texttt{/a2a}, el agente de cada prueba. Ese agente sigue un guion por turno y anota cada llamada, para poder provocar cada respuesta: un acto, una Task en otro estado, un error A2A o un tiempo agotado.
+  \item \textbf{La validación no necesita red.} Las pruebas de la validación de actos y peticiones llaman a funciones puras.
+\end{itemize}
+
+\section{Organización}
+
+\begin{tabular}{lp{7.8cm}}
+  \textbf{Fichero} & \textbf{Qué cubre} \\
+  \texttt{test\_setup.py} & Entorno: PostgreSQL, escritura por versión, reloj del servidor y compilación del LaTeX. \\
+  \texttt{test\_actos.py} & Validación estricta de un acto (CU-01, CU-03). \\
+  \texttt{test\_peticiones.py} & Forma, sobre, cuerpo y configuración de una petición (CU-04, CU-06). \\
+  \texttt{test\_rondas.py} & Aceptación de \texttt{OPEN\_ROUND} y comprobación de AgentCards (CU-04). \\
+  \texttt{test\_turnos.py} & Turnos contra agentes guionizados (CU-01, CU-03). \\
+  \texttt{test\_acuerdo.py} & Envío de \texttt{AGREEMENT\_HELD} (CU-05). \\
+  \texttt{test\_resolucion.py} & Aplicación de \texttt{RESOLVE\_HOLDS} (CU-06). \\
+  \texttt{test\_cierre.py} & Envío de \texttt{SESSION\_CLOSE} y paso a \texttt{CLOSED} (CU-02). \\
+  \texttt{test\_servidor.py} & El orquestador como servidor A2A: autenticación y peticiones por HTTP. \\
+  \texttt{test\_e2e.py} & Una negociación completa con procesos reales. \\
+\end{tabular}
+
+\section{Prueba de extremo a extremo}
+
+\texttt{test\_e2e.py} lanza el orquestador, el vendedor y el comprador de \texttt{agentes} como procesos, cada uno en un puerto libre y configurado con variables de entorno, como en un despliegue. El orquestador usa el esquema de la prueba. El comprador se lanza el último y abre la ronda al arrancar.
+
+La prueba espera, consultando la base de datos y con un plazo máximo, a que la sesión llegue a \texttt{CLOSED}. Después comprueba lo que ha quedado escrito:
+
+\begin{itemize}
+  \item el resultado: \texttt{AGREEMENT}, con la contraoferta del vendedor como oferta acordada (AC-06-01, AC-02-10);
+  \item los actos aceptados: \texttt{PROPOSE}, \texttt{COUNTEROFFER} y \texttt{ACCEPT} en los turnos 1, 2 y 3 (AC-01-03, AC-03-04, AC-03-06);
+  \item el registro de peticiones: \texttt{OPEN\_ROUND} y \texttt{RESOLVE\_HOLDS} aceptadas, y la Task de la ronda completada con la sesión empezada (AC-04-09);
+  \item los envíos de control: los dos \texttt{AGREEMENT\_HELD}, enviados antes de la confirmación (AC-05-11), y los dos \texttt{SESSION\_CLOSE};
+  \item ningún fallo ni coerción.
+\end{itemize}
+
+No añade criterios nuevos: recorre de una vez los que ya cubren las pruebas de cada capa. Si falla, muestra la salida de los tres procesos.
+
+La confirmación del coordinador espera un segundo tras \texttt{AGREEMENT\_HELD}. Si el orquestador tardase más en anotar los avisos, \texttt{RESOLVE\_HOLDS} los descartaría (D-95) y la comprobación de AC-05-11 fallaría.
