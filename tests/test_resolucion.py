@@ -467,3 +467,49 @@ def test_ac_06_18_dos_copias_a_la_vez_resuelven_una_sola_vez(
     assert sorted([una.cerrar, otra.cerrar], key=len) == [[], [s0, s1]]
     assert len(entradas(dsn)) == 1
     assert [fila(dsn, s)["version"] for s in (s0, s1)] == [v + 1 for v in versiones]
+
+
+# --- Varias rondas (feature/varias-sesiones) ---------------------------------------------
+
+
+def test_ac_06_05_las_sesiones_fuera_de_las_listas_no_cambian(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    ent, request_id, [s0, s1] = sembrar(dsn, agentes)
+    antes = fila(dsn, s1)
+    resolver_(ent, request_id, [s0], [])
+    assert fila(dsn, s1) == antes
+    assert fila(dsn, s0)["estado"] == "CLOSING"
+
+
+def test_ac_06_24_entrada_con_la_ultima_ronda_aunque_resuelva_la_primera(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """AC-06-24, D-118: la sesión mantenida es de la ronda 1; la entrada lleva la ronda 2."""
+    ent, request_id, [s0, s1] = sembrar(dsn, agentes)
+    m = peticion(
+        {"requestId": request_id, "confirm": [], "release": [s1]}, message_id="libera"
+    )
+    validada = validar_peticion(m, {URI_EXTENSION}, COMPRADOR, ent.origenes)
+    asyncio.run(resolver(ent, m, validada, COMPRADOR))
+    ronda_2 = mensaje(
+        config(agentes, vendedor="otro"),
+        message_id="ronda-2",
+        request_id=request_id,
+        items=["i1"],
+    )
+    assert recibir(ent, ronda_2).task.status.state == TaskState.TASK_STATE_WORKING
+
+    task = resolver_(ent, request_id, [s0], []).task
+    assert task.status.state == TaskState.TASK_STATE_COMPLETED
+    assert fila(dsn, s0)["ronda"] == 1
+    assert entradas(dsn)[-1] == (
+        "RESOLVE_HOLDS",
+        request_id,
+        2,
+        COMPRADOR,
+        "r1",
+        task.id,
+        "ACEPTADA",
+        [],
+    )

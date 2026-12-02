@@ -150,6 +150,13 @@ async def rechazar(
     return task
 
 
+async def leer_peticion(
+    c: psycopg.AsyncConnection[Any], request_id: str, comprador: str
+) -> tuple[int, list[dict[str, Any]]] | None:
+    """Versión y rondas de la petición del comprador (CU-04 paso 4)."""
+    return None
+
+
 async def _aceptar(
     entorno: Entorno, mensaje: Message, validada: PeticionValidada, identidad: str
 ) -> Recepcion:

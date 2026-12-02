@@ -12,6 +12,7 @@ import pytest
 from a2a.types.a2a_pb2 import Message, Part, Task, TaskState
 from google.protobuf.json_format import MessageToDict, ParseDict
 from google.protobuf.struct_pb2 import Value
+from psycopg.types.json import Jsonb
 
 from orquestador import rondas
 from orquestador.almacen import leer_task
@@ -62,14 +63,19 @@ def mensaje(
     sender: str = COMPRADOR,
     message_id: str = "m1",
     media: str = MEDIA_PETICION,
+    request_id: str | None = None,
+    items: list[str] | None = None,
 ) -> Message:
     m = Message(message_id=message_id, extensions=[URI_EXTENSION])
     ParseDict({URI_EXTENSION: {"type": "OPEN_ROUND", "sender": sender}}, m.metadata)
     valor = Value()
-    ParseDict(
-        {"sessions": [{"itemId": f"i{n}", "config": c} for n, c in enumerate(configs)]},
-        valor,
-    )
+    nombres = items or [f"i{n}" for n in range(len(configs))]
+    cuerpo: dict[str, Any] = {
+        "sessions": [{"itemId": i, "config": c} for i, c in zip(nombres, configs)]
+    }
+    if request_id is not None:
+        cuerpo["requestId"] = request_id
+    ParseDict(cuerpo, valor)
     m.parts.append(Part(data=valor, media_type=media))
     return m
 
@@ -562,3 +568,275 @@ def test_ac_04_06_el_unico_tiempo_maximo_es_turn_timeout(
     r = recibir(ent, mensaje(c))
     asyncio.run(comprobar_sesion(ent, r.sesiones[0]))
     assert filas(dsn, "SELECT estado FROM sesiones") == [("NEGOTIATING",)]
+
+
+# --- Ronda ≥ 2 (feature/varias-sesiones) ---------------------------------------------------
+
+
+def primera_ronda(
+    dsn: str, agentes: ServidorHttp, n: int = 2
+) -> tuple[str, dict[str, str]]:
+    """Ronda 1 con `n` partidas fuera de `CREATED`: `requestId` y sesión por `itemId`."""
+    ent = entorno(dsn, agentes)
+    r = recibir(ent, mensaje(*[config(agentes)] * n, message_id="ronda-1"))
+    for s in r.sesiones:
+        asyncio.run(comprobar_sesion(ent, s))
+    [(request_id,)] = filas(dsn, "SELECT request_id::text FROM peticiones")
+    return request_id, dict(
+        filas(dsn, "SELECT item_id, session_id::text FROM sesiones")
+    )
+
+
+def poner(dsn: str, session_id: str, estado: str, outcome: str | None = None) -> None:
+    with psycopg.connect(dsn) as c:
+        c.execute(
+            "UPDATE sesiones SET estado = %s, subestado = NULL, resultado = %s"
+            " WHERE session_id = %s",
+            (estado, outcome and Jsonb({"outcome": outcome}), session_id),
+        )
+
+
+def ronda_2(
+    dsn: str,
+    agentes: ServidorHttp,
+    request_id: str,
+    items: list[str],
+    message_id: str = "ronda-2",
+    identidad: str = COMPRADOR,
+) -> rondas.Recepcion:
+    m = mensaje(
+        *[config(agentes)] * len(items),
+        message_id=message_id,
+        request_id=request_id,
+        items=items,
+    )
+    return recibir(entorno(dsn, agentes), m, identidad)
+
+
+def rechazos(r: rondas.Recepcion) -> list[tuple[str, str]]:
+    assert r.task.status.state == TaskState.TASK_STATE_REJECTED
+    return [
+        (x["code"], x["field"])
+        for x in datos_de(r.task.status.message.parts[0])["rejections"]
+    ]
+
+
+def entrada(dsn: str, message_id: str) -> tuple[Any, ...]:
+    [fila] = filas(
+        dsn,
+        "SELECT request_id::text, ronda, resultado, codigos FROM registro_peticiones"
+        f" WHERE message_id = '{message_id}'",
+    )
+    return fila
+
+
+def test_ac_04_04_ronda_2_numera_y_anota_las_mantenidas(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """AC-04-04, D-79, D-83: ronda 2 con la partida fallida; la que sigue en HELD, mantenida."""
+    request_id, por_item = primera_ronda(dsn, agentes)
+    poner(dsn, por_item["i0"], "HELD")
+    poner(dsn, por_item["i1"], "CLOSED", "NO_AGREEMENT")
+
+    r = ronda_2(dsn, agentes, request_id, ["i1"])
+    assert r.task.status.state == TaskState.TASK_STATE_WORKING
+    [nueva] = r.sesiones
+    [(rondas_guardadas,)] = filas(dsn, "SELECT rondas FROM peticiones")
+    assert [x["numero"] for x in rondas_guardadas] == [1, 2]
+    assert rondas_guardadas[1]["sesiones"] == [{"itemId": "i1", "sessionId": nueva}]
+    assert rondas_guardadas[1]["mantenidas"] == [
+        {"itemId": "i0", "sessionId": por_item["i0"]}
+    ]
+    assert rondas_guardadas[1]["taskId"] == r.task.id
+    assert filas(
+        dsn,
+        f"SELECT request_id::text, ronda, estado FROM sesiones WHERE session_id = '{nueva}'",
+    ) == [(request_id, 2, "CREATED")]
+    assert entrada(dsn, "ronda-2") == (request_id, 2, "ACEPTADA", [])
+
+    # La Task de la ronda 2 se completa con su sesión, sin tocar la de la ronda 1.
+    asyncio.run(comprobar_sesion(entorno(dsn, agentes), nueva))
+    t = task_guardada(dsn, r.task.id)
+    assert t.status.state == TaskState.TASK_STATE_COMPLETED
+    assert datos_de(t.artifacts[0].parts[0]) == {
+        "requestId": request_id,
+        "round": 2,
+        "sessions": [{"itemId": "i1", "sessionId": nueva, "started": True}],
+    }
+
+
+def test_ac_04_04_ronda_3_numera_la_siguiente(dsn: str, agentes: ServidorHttp) -> None:
+    request_id, por_item = primera_ronda(dsn, agentes, n=1)
+    poner(dsn, por_item["i0"], "CLOSED", "NO_AGREEMENT")
+    [s2] = ronda_2(dsn, agentes, request_id, ["i0"]).sesiones
+    poner(dsn, s2, "CLOSED", "WITHDRAWN")
+    ronda_2(dsn, agentes, request_id, ["i0"], message_id="ronda-3")
+    [(rondas_guardadas,)] = filas(dsn, "SELECT rondas FROM peticiones")
+    assert [x["numero"] for x in rondas_guardadas] == [1, 2, 3]
+    assert entrada(dsn, "ronda-3")[:2] == (request_id, 3)
+
+
+@pytest.mark.parametrize("otro", ["desconocida", "de-otro-comprador", "no-es-uuid"])
+def test_ac_04_14_request_id_desconocido_o_de_otro_comprador(
+    dsn: str, agentes: ServidorHttp, otro: str
+) -> None:
+    """AC-04-14, D-102, D-134, D-139: sin `requestId` válido, la entrada va sin él ni ronda."""
+    request_id, _ = primera_ronda(dsn, agentes, n=1)
+    pedido = {
+        "desconocida": str(uuid4()),
+        "de-otro-comprador": request_id,
+        "no-es-uuid": "x",
+    }[otro]
+    if otro == "de-otro-comprador":
+        with psycopg.connect(dsn) as c:
+            c.execute("UPDATE peticiones SET comprador = 'otro'")
+    r = ronda_2(dsn, agentes, pedido, ["i9"])
+    assert rechazos(r) == [("UNKNOWN_REQUEST", "body.requestId")]
+    assert entrada(dsn, "ronda-2") == (None, None, "RECHAZADA", ["UNKNOWN_REQUEST"])
+    assert filas(dsn, "SELECT count(*) FROM sesiones") == [(1,)]
+
+
+@pytest.mark.parametrize("estado", ["CREATED", "NEGOTIATING"])
+def test_ac_04_15_sesion_en_curso_da_round_conflict(
+    dsn: str, agentes: ServidorHttp, estado: str
+) -> None:
+    """AC-04-15, D-100, D-139: la entrada rechazada lleva el `requestId` y la última ronda."""
+    request_id, por_item = primera_ronda(dsn, agentes)
+    poner(dsn, por_item["i0"], "CLOSED", "NO_AGREEMENT")
+    poner(dsn, por_item["i1"], estado)
+    r = ronda_2(dsn, agentes, request_id, ["i0"])
+    assert rechazos(r) == [("ROUND_CONFLICT", "body.requestId")]
+    assert entrada(dsn, "ronda-2") == (request_id, 1, "RECHAZADA", ["ROUND_CONFLICT"])
+    [(rondas_guardadas,)] = filas(dsn, "SELECT rondas FROM peticiones")
+    assert len(rondas_guardadas) == 1
+    assert filas(dsn, "SELECT count(*) FROM sesiones") == [(2,)]
+
+
+def test_ac_04_16_item_en_held_da_round_conflict(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """AC-04-16, D-100: el conflicto va en la ruta del `itemId`, junto a otros fallos."""
+    request_id, por_item = primera_ronda(dsn, agentes)
+    poner(dsn, por_item["i0"], "HELD")
+    poner(dsn, por_item["i1"], "CLOSED", "NO_AGREEMENT")
+    m = mensaje(
+        config(agentes),
+        config(agentes, maxTurns=1),
+        message_id="ronda-2",
+        request_id=request_id,
+        items=["i1", "i0"],
+    )
+    r = recibir(entorno(dsn, agentes), m)
+    assert rechazos(r) == [
+        ("INVALID_CONFIG", "body.sessions.1.config.maxTurns"),
+        ("ROUND_CONFLICT", "body.sessions.1.itemId"),
+    ]
+    assert entrada(dsn, "ronda-2")[:2] == (request_id, 1)
+
+
+@pytest.mark.parametrize(
+    ("estado", "outcome", "conflicto"),
+    [
+        ("CLOSING", "AGREEMENT", True),
+        ("CLOSED", "AGREEMENT", True),
+        ("CLOSED", "NO_AGREEMENT", False),
+        ("CLOSED", "RELEASED", False),
+        ("NOT_STARTED", None, False),
+    ],
+)
+def test_ac_04_26_item_confirmado_da_round_conflict(
+    dsn: str, agentes: ServidorHttp, estado: str, outcome: str | None, conflicto: bool
+) -> None:
+    """AC-04-26, D-105: solo una partida ya confirmada impide reabrirla."""
+    request_id, por_item = primera_ronda(dsn, agentes, n=1)
+    poner(dsn, por_item["i0"], estado, outcome)
+    r = ronda_2(dsn, agentes, request_id, ["i0"])
+    if conflicto:
+        assert rechazos(r) == [("ROUND_CONFLICT", "body.sessions.0.itemId")]
+    else:
+        assert r.task.status.state == TaskState.TASK_STATE_WORKING
+
+
+def test_ac_04_15_y_16_round_conflict_en_las_dos_rutas(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """Suposición de la propuesta: un `ROUND_CONFLICT` en `body.requestId` no anula el
+    `requestId`; los `itemId` también se comprueban."""
+    request_id, por_item = primera_ronda(dsn, agentes)
+    poner(dsn, por_item["i0"], "HELD")
+    poner(dsn, por_item["i1"], "NEGOTIATING")
+    r = ronda_2(dsn, agentes, request_id, ["i0"])
+    assert rechazos(r) == [
+        ("ROUND_CONFLICT", "body.requestId"),
+        ("ROUND_CONFLICT", "body.sessions.0.itemId"),
+    ]
+
+
+def test_ac_04_20_dos_rondas_distintas_a_la_vez(
+    dsn: str, agentes: ServidorHttp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC-04-20, flujo 6a, D-101: la otra ronda se acepta entre la lectura y la escritura de
+    esta; su escritura por versión falla, relee y se rechaza con ROUND_CONFLICT."""
+    request_id, por_item = primera_ronda(dsn, agentes)
+    poner(dsn, por_item["i0"], "CLOSED", "NO_AGREEMENT")
+    poner(dsn, por_item["i1"], "CLOSED", "NO_AGREEMENT")
+    ent = entorno(dsn, agentes)
+    leer = rondas.leer_peticion
+    adelantada: list[rondas.Recepcion] = []
+
+    async def leer_y_dejar_pasar(*args: Any) -> Any:
+        leida = await leer(*args)
+        if not adelantada:
+            m = mensaje(
+                config(agentes), message_id="otra", request_id=request_id, items=["i1"]
+            )
+            validada = validar_peticion(m, {URI_EXTENSION}, COMPRADOR, ent.origenes)
+            adelantada.append(await recibir_peticion(ent, m, validada, COMPRADOR))
+        return leida
+
+    monkeypatch.setattr(rondas, "leer_peticion", leer_y_dejar_pasar)
+    r = ronda_2(dsn, agentes, request_id, ["i0"])
+
+    assert adelantada[0].task.status.state == TaskState.TASK_STATE_WORKING
+    assert rechazos(r) == [("ROUND_CONFLICT", "body.requestId")]
+    [(rondas_guardadas,)] = filas(dsn, "SELECT rondas FROM peticiones")
+    assert [x["numero"] for x in rondas_guardadas] == [1, 2]
+    assert entrada(dsn, "otra")[:3] == (request_id, 2, "ACEPTADA")
+    assert entrada(dsn, "ronda-2") == (request_id, 2, "RECHAZADA", ["ROUND_CONFLICT"])
+
+
+def test_ac_04_08_un_intento_por_parte_y_sesion(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """AC-04-08, D-99: la misma parte en dos sesiones se pide una vez en cada una, también
+    si falla."""
+    ent = entorno(dsn, agentes)
+    r = recibir(ent, mensaje(*[config(agentes, vendedor="error")] * 2))
+    for s in r.sesiones:
+        asyncio.run(comprobar_sesion(ent, s))
+    assert agentes.visitas.count("GET /con.json") == 2
+    assert agentes.visitas.count("GET /error.json") == 2
+
+
+def test_ac_04_10_instancias_distintas_completan_la_task_una_vez(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """AC-04-10, D-63, D-97: cada instancia saca su sesión de CREATED a la vez."""
+    a, b = entorno(dsn, agentes), entorno(dsn, agentes, "instancia-b")
+    r = recibir(a, mensaje(config(agentes), config(agentes)))
+    with psycopg.connect(dsn) as c:
+        c.execute(
+            "UPDATE sesiones SET instancia = 'instancia-b' WHERE session_id = %s",
+            (r.sesiones[1],),
+        )
+
+    async def a_la_vez() -> None:
+        await asyncio.gather(
+            comprobar_sesion(a, r.sesiones[0]), comprobar_sesion(b, r.sesiones[1])
+        )
+
+    asyncio.run(a_la_vez())
+    t = task_guardada(dsn, r.task.id)
+    assert t.status.state == TaskState.TASK_STATE_COMPLETED
+    assert len(t.artifacts) == 1
+    assert len(datos_de(t.artifacts[0].parts[0])["sessions"]) == 2
