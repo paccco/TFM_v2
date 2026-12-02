@@ -7,7 +7,7 @@ Aquí, `AC-cc-nn` es el criterio de aceptación `nn` de la tarjeta `CU-cc`. Cada
 | Versión | Hito | Funcionalidades | ¿Importante? | Estado |
 |---|---|---|---|---|
 | — | Preparación | `feature/docs-alineacion`, `feature/setup` | No | pendiente |
-| v0.1.0 | H1 · Negociación de punta a punta | `feature/abrir-ronda`, `feature/turnos`, `feature/cierre-sesion`, `feature/agreement-held`, `feature/resolver-acuerdos`, `feature/e2e-estrategias-fijas` | Sí, la última | pendiente |
+| v0.1.0 | H1 · Negociación de punta a punta | `feature/abrir-ronda`, `feature/turnos`, `feature/cierre-sesion`, `feature/agreement-held`, `feature/resolver-acuerdos`, `feature/e2e-estrategias-fijas` | Sí, la última | publicado |
 | v0.2.0 | H2 · Resto de casos y caminos | `feature/fin-sin-acuerdo`, `feature/rechazos-peticiones`, `feature/reintentos-aborto`, `feature/autocorreccion`, `feature/recuperacion`, `feature/caducidad-plazo`, `feature/varias-sesiones` | Sí, la última | pendiente |
 | v0.3.0 | H3 · Agentes LangGraph con SLM | Por concretar al aprobar sus CU | Sí, la última | pendiente |
 
