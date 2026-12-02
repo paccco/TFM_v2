@@ -109,7 +109,7 @@ Una retirada o el último turno llevan la sesión de un turno a \texttt{CLOSING}
   \texttt{sesiones} & Un registro por sesión, que se reescribe en cada transición. \\
   \texttt{actos\_aceptados} & Un acto por turno resuelto: \texttt{turn}, emisor, tipo, oferta o \texttt{reason}, \texttt{taskId} e instante. Solo se añade. \\
   \texttt{fallos} & Un fallo por fila: \texttt{turn}, \texttt{attempt}, \texttt{taskId} si lo hay, \texttt{code}, \texttt{field} e instante. Solo se añade. \\
-  \texttt{coerciones} & Creada y vacía: solo se llena en modo tolerante, que aún no está implementado. \\
+  \texttt{coerciones} & Una corrección aplicada por fila, en modo \texttt{TOLERANT}: \texttt{turn}, \texttt{attempt}, \texttt{taskId}, \texttt{code}, \texttt{field}, valor original y corregido, regla (\texttt{R-xx}) e instante. Se escribe con el acto. Solo se añade. \\
   \texttt{envios\_control} & Un envío de \texttt{AGREEMENT\_HELD} o \texttt{SESSION\_CLOSE} por fila: tipo, parte, \texttt{turn}, instante, resultado y, según el caso, \texttt{taskId} y estado de la Task, si llegó un Message, o el código del fallo (D-70). Solo se añade. \\
 \end{tabular}
 
