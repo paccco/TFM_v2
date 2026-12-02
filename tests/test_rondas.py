@@ -505,28 +505,50 @@ def test_d_65_la_transicion_a_negotiating_renueva_el_arrendamiento(
     assert segundos > 10
 
 
-def test_duplicado_aceptado_termina_en_error_sin_escribir(
+@pytest.mark.parametrize("original", ["aceptado", "rechazado"])
+def test_ac_04_18_duplicado_tras_la_comprobacion_devuelve_la_task_original(
+    dsn: str, agentes: ServidorHttp, original: str
+) -> None:
+    """AC-04-18, flujo 6b, D-98: la entrada choca; se devuelve la Task en su estado actual
+    y no se escribe nada más."""
+    ent = entorno(dsn, agentes)
+    c = config(agentes) if original == "aceptado" else config(agentes, maxTurns=1.0)
+    primera = recibir(ent, mensaje(c))
+    if original == "aceptado":
+        asyncio.run(comprobar_sesion(ent, primera.sesiones[0]))
+    antes = [
+        filas(dsn, f"SELECT count(*) FROM {t}")
+        for t in ("peticiones", "sesiones", "tareas", "registro_peticiones")
+    ]
+
+    segunda = recibir(ent, mensaje(c))
+
+    assert segunda.task == task_guardada(dsn, primera.task.id)
+    assert segunda.sesiones == []
+    assert [
+        filas(dsn, f"SELECT count(*) FROM {t}")
+        for t in ("peticiones", "sesiones", "tareas", "registro_peticiones")
+    ] == antes
+
+
+def test_ac_04_19_dos_copias_a_la_vez_crean_una_sola_ronda(
     dsn: str, agentes: ServidorHttp
 ) -> None:
-    """D-98: hasta feature/rechazos-peticiones, error sin escritura, nunca un bucle."""
+    """AC-04-19, flujo 6b: dos conexiones a la vez; la segunda devuelve la misma Task."""
     ent = entorno(dsn, agentes)
-    recibir(ent, mensaje(config(agentes)))
+    m = mensaje(config(agentes))
+    validada = validar_peticion(m, {URI_EXTENSION}, COMPRADOR, ent.origenes)
 
-    async def segundo() -> None:
-        await asyncio.wait_for(
-            recibir_peticion(
-                ent,
-                mensaje(config(agentes)),
-                validar_peticion(
-                    mensaje(config(agentes)), {URI_EXTENSION}, COMPRADOR, ent.origenes
-                ),
-                COMPRADOR,
-            ),
-            timeout=5,
+    async def a_la_vez() -> list[rondas.Recepcion]:
+        return await asyncio.gather(
+            recibir_peticion(ent, m, validada, COMPRADOR),
+            recibir_peticion(ent, m, validada, COMPRADOR),
         )
 
-    with pytest.raises(psycopg.errors.UniqueViolation):
-        asyncio.run(segundo())
+    una, otra = asyncio.run(a_la_vez())
+    assert una.task.id == otra.task.id
+    assert sorted([len(una.sesiones), len(otra.sesiones)]) == [0, 1]
+    assert filas(dsn, "SELECT count(*) FROM peticiones") == [(1,)]
     assert filas(dsn, "SELECT count(*) FROM sesiones") == [(1,)]
     assert filas(dsn, "SELECT count(*) FROM registro_peticiones") == [(1,)]
 

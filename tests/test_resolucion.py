@@ -312,6 +312,7 @@ def test_ac_06_09_una_sesion_fuera_de_held_rechaza_la_peticion_entera(
 def test_ac_06_10_sesion_de_otra_peticion_o_inexistente_es_not_held(
     dsn: str, agentes: ServidorHttp
 ) -> None:
+    """AC-06-10 y AC-06-12, D-112: solo `code` y `field`, sin el estado de la sesión."""
     ent, request_id, [s0] = sembrar(dsn, agentes, n=1)
     _, _, [ajena] = sembrar(dsn, agentes, n=1, message_id="m2")
     task = resolver_(ent, request_id, [s0, ajena], [str(uuid4()), "no-es-un-uuid"]).task
@@ -354,3 +355,115 @@ def test_ac_06_13_unknown_request_sin_comprobar_sesiones(
     [entrada] = entradas(dsn)
     assert entrada[1:3] == (None, None)
     assert fila(dsn, s0)["estado"] == "HELD"
+
+
+def resolver_mensaje(ent: Entorno, m: Message, identidad: str = COMPRADOR) -> Recepcion:
+    validada = validar_peticion(m, {URI_EXTENSION}, identidad, ent.origenes)
+    return asyncio.run(resolver(ent, m, validada, identidad))
+
+
+def fuera_de_held(dsn: str, *sesiones: str) -> None:
+    with psycopg.connect(dsn) as c:
+        c.execute(
+            "UPDATE sesiones SET estado = 'CLOSING' WHERE session_id = ANY(%s)",
+            (list(sesiones),),
+        )
+
+
+@pytest.mark.parametrize("request_id", [None, 7, "inexistente"])
+def test_ac_06_23_sin_request_id_valido_no_hay_not_held(
+    dsn: str, agentes: ServidorHttp, request_id: Any
+) -> None:
+    """AC-06-23, D-117: sí los `INVALID_REQUEST`."""
+    ent, _, [s0] = sembrar(dsn, agentes, n=1)
+    fuera_de_held(dsn, s0)
+    cuerpo: dict[str, Any] = {"confirm": [s0, s0], "release": []}
+    if request_id is not None:
+        cuerpo["requestId"] = str(uuid4()) if request_id == "inexistente" else 7
+    task = resolver_mensaje(ent, peticion(cuerpo)).task
+    codigo = {None: "MISSING_FIELD", 7: "WRONG_TYPE"}.get(request_id, "UNKNOWN_REQUEST")
+    assert rechazos(task) == [
+        {"code": "INVALID_REQUEST", "field": "body.confirm.1"},
+        {"code": codigo, "field": "body.requestId"},
+    ]
+
+
+@pytest.mark.parametrize("sobre", [{}, {"sender": 1}])
+def test_ac_06_25_sender_fallido_sin_unknown_request_ni_not_held(
+    dsn: str, agentes: ServidorHttp, sobre: dict[str, Any]
+) -> None:
+    """AC-06-25, D-134: la entrada, sin `requestId` ni ronda."""
+    ent, request_id, [s0] = sembrar(dsn, agentes, n=1)
+    fuera_de_held(dsn, s0)
+    m = peticion({"requestId": request_id, "confirm": [s0, s0], "release": []})
+    ParseDict({URI_EXTENSION: {"type": "RESOLVE_HOLDS", **sobre}}, m.metadata)
+    task = resolver_mensaje(ent, m).task
+    codigo = "MISSING_FIELD" if not sobre else "WRONG_TYPE"
+    assert rechazos(task) == [
+        {"code": "INVALID_REQUEST", "field": "body.confirm.1"},
+        {"code": codigo, "field": "envelope.sender"},
+    ]
+    [entrada] = entradas(dsn)
+    assert entrada[1:4] == (None, None, None)
+
+
+def test_ac_06_26_invalid_request_gana_sobre_not_held(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """AC-06-26, D-135: un solo fallo por ruta; la primera aparición repetida sí se
+    comprueba."""
+    ent, request_id, [s0, s1] = sembrar(dsn, agentes)
+    fuera_de_held(dsn, s0, s1)
+    task = resolver_(ent, request_id, [s0, s0, s1], [s1]).task
+    assert rechazos(task) == [
+        {"code": "NOT_HELD", "field": "body.confirm.0"},
+        {"code": "INVALID_REQUEST", "field": "body.confirm.1"},
+        {"code": "INVALID_REQUEST", "field": "body.confirm.2"},
+        {"code": "INVALID_REQUEST", "field": "body.release.0"},
+    ]
+
+
+# --- Duplicados (D-98) --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("original", ["aceptado", "rechazado"])
+def test_ac_06_17_duplicado_tras_la_comprobacion_devuelve_la_task_original(
+    dsn: str, agentes: ServidorHttp, original: str
+) -> None:
+    """AC-06-17, flujo 6b: la entrada choca; no se escribe nada más."""
+    ent, request_id, [s0, s1] = sembrar(dsn, agentes)
+    if original == "rechazado":
+        fuera_de_held(dsn, s1)
+    primera = resolver_(ent, request_id, [s0], [s1])
+    antes = [fila(dsn, s) for s in (s0, s1)], entradas(dsn), contar(dsn, "tareas")
+
+    segunda = resolver_(ent, request_id, [s0], [s1])
+
+    assert segunda.task == task_guardada(dsn, primera.task.id)
+    assert segunda.cerrar == []
+    assert ([fila(dsn, s) for s in (s0, s1)], entradas(dsn), contar(dsn, "tareas")) == (
+        antes
+    )
+
+
+def test_ac_06_18_dos_copias_a_la_vez_resuelven_una_sola_vez(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """AC-06-18, flujo 6b: dos conexiones a la vez; las dos respuestas, la misma Task."""
+    ent, request_id, [s0, s1] = sembrar(dsn, agentes)
+    m = peticion({"requestId": request_id, "confirm": [s0], "release": [s1]})
+    validada = validar_peticion(m, {URI_EXTENSION}, COMPRADOR, ent.origenes)
+    versiones = [fila(dsn, s)["version"] for s in (s0, s1)]
+
+    async def a_la_vez() -> list[Recepcion]:
+        return await asyncio.gather(
+            resolver(ent, m, validada, COMPRADOR),
+            resolver(ent, m, validada, COMPRADOR),
+        )
+
+    una, otra = asyncio.run(a_la_vez())
+    assert una.task.id == otra.task.id
+    assert una.task.status.state == TaskState.TASK_STATE_COMPLETED
+    assert sorted([una.cerrar, otra.cerrar], key=len) == [[], [s0, s1]]
+    assert len(entradas(dsn)) == 1
+    assert [fila(dsn, s)["version"] for s in (s0, s1)] == [v + 1 for v in versiones]

@@ -51,11 +51,17 @@ from orquestador.peticiones import (
     RESOLVE_HOLDS,
     URI_EXTENSION,
     Origen,
+    PeticionValidada,
     origen,
     validar_peticion,
 )
 from orquestador.resolucion import cerrar_resuelta, resolver
-from orquestador.rondas import Entorno, comprobar_sesion, recibir_peticion
+from orquestador.rondas import (
+    Entorno,
+    comprobar_sesion,
+    recibir_peticion,
+    task_original,
+)
 from orquestador.turnos import negociar
 
 logger = logging.getLogger(__name__)
@@ -68,13 +74,13 @@ class Manejador(RequestHandler):
 
     def __init__(self, entorno: Entorno) -> None:
         self._entorno = entorno
-        self._en_curso: set[asyncio.Task[None]] = set()
+        self._en_curso: set[asyncio.Task[Any]] = set()
 
     async def on_message_send(
         self, params: SendMessageRequest, context: ServerCallContext
     ) -> Task | Message:
-        """Pasos 1 a 7 de CU-04 y de CU-06. La comprobación y el cierre siguen aunque el
-        coordinador se desconecte."""
+        """Pasos 1 a 7 de CU-04 y de CU-06. La resolución, la comprobación y el cierre
+        siguen aunque el coordinador se desconecte."""
         identidad = context.user.user_name
         validada = validar_peticion(
             params.message,
@@ -82,14 +88,17 @@ class Manejador(RequestHandler):
             identidad,
             self._entorno.origenes,
         )
-        if validada.tipo == RESOLVE_HOLDS:
-            recepcion = await resolver(
-                self._entorno, params.message, validada, identidad
+        # Flujo 2a (D-98). 2b: si `sender` no es la identidad, lo rechaza la validación (D-128).
+        if validada.sender == identidad:
+            original = await task_original(
+                self._entorno.dsn, identidad, params.message.message_id
             )
-            # D-110: la Task ya está en estado final; el cierre no se espera (D-115).
-            for session_id in recepcion.cerrar:
-                self._lanzar(self._cerrar_resuelta(session_id))
-            return recepcion.task
+            if original is not None:
+                return original
+        if validada.tipo == RESOLVE_HOLDS:
+            return await asyncio.shield(
+                self._lanzar(self._resolver(params.message, validada, identidad))
+            )
         recepcion = await recibir_peticion(
             self._entorno, params.message, validada, identidad
         )
@@ -101,6 +110,15 @@ class Manejador(RequestHandler):
         await asyncio.shield(tarea)
         guardada = await leer_task(self._entorno.dsn, recepcion.task.id, identidad)
         return guardada or recepcion.task
+
+    async def _resolver(
+        self, mensaje: Message, validada: PeticionValidada, identidad: str
+    ) -> Task:
+        """CU-06. D-110: la Task ya está en estado final; el cierre no se espera (D-115)."""
+        recepcion = await resolver(self._entorno, mensaje, validada, identidad)
+        for session_id in recepcion.cerrar:
+            self._lanzar(self._cerrar_resuelta(session_id))
+        return recepcion.task
 
     async def _comprobar(self, sesiones: list[str]) -> None:
         """D-99: sesiones en paralelo, cada una por su cuenta."""
@@ -143,7 +161,7 @@ class Manejador(RequestHandler):
         except Exception:
             logger.exception("Fallo al cerrar la sesión resuelta %s", session_id)
 
-    def _lanzar(self, trabajo: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    def _lanzar[T](self, trabajo: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
         """Guarda la referencia mientras dura, para que no se pierda la tarea."""
         tarea = asyncio.create_task(trabajo)
         self._en_curso.add(tarea)

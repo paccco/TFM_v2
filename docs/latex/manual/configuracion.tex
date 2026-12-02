@@ -50,7 +50,6 @@ El coordinador envía una configuración por partida en \texttt{OPEN\_ROUND}:
 \begin{itemize}
   \item \texttt{validationMode = TOLERANT} se rechaza con \texttt{INVALID\_CONFIG}.
   \item Un \texttt{OPEN\_ROUND} con \texttt{requestId} se rechaza con \texttt{UNKNOWN\_REQUEST}: solo se admite la primera ronda.
-  \item Reenviar una petición con el mismo \texttt{messageId} devuelve un error A2A, en lugar de la Task original. No se escribe nada.
   \item Una sesión con acuerdo provisional solo sale de \texttt{HELD} si el comprador la confirma o la libera con \texttt{RESOLVE\_HOLDS}. La caducidad del plazo está pendiente de implementar: si vence \texttt{heldUntil}, la sesión se queda en \texttt{HELD}.
 \end{itemize}
 
