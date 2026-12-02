@@ -97,6 +97,8 @@ Tras confirmar la transacción, la misma instancia toma el arrendamiento de cada
 
 En \texttt{CLOSING}, el registro de sesión guarda el estado del envío de \texttt{SESSION\_CLOSE} a cada parte: \texttt{PENDIENTE}, \texttt{ENVIADO} o \texttt{FALLIDO}. Cada marca se escribe en su propia transacción, junto con su entrada en el registro de envíos de control (D-70). La transacción que marca el último envío pendiente pasa la sesión a \texttt{CLOSED} (CU-02). Si los dos envíos fallan, la sesión también llega a \texttt{CLOSED}, con el mismo resultado.
 
+Una retirada o el último turno llevan la sesión de un turno a \texttt{CLOSING} sin pasar por \texttt{HELD}. Las partes no reciben \texttt{AGREEMENT\_HELD} y el comprador no tiene nada que resolver: solo se envía \texttt{SESSION\_CLOSE} (AC-01-16, AC-03-05, AC-03-07).
+
 \section{Tablas}
 
 \begin{tabular}{p{3.5cm}p{10cm}}

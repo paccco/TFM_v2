@@ -1,7 +1,8 @@
 """Vendedor con estrategia fija: contraoferta siempre a 12.5 (`roadmap.md`, H1).
 
 Arranque: `uv run python -m agentes.vendedor`, con `VENDEDOR_ID`, `VENDEDOR_URL` y
-`VENDEDOR_PUERTO`.
+`VENDEDOR_PUERTO`. Con `VENDEDOR_RETIRADA_TURNO`, se retira en ese turno
+(`feature/fin-sin-acuerdo`).
 """
 
 import asyncio
@@ -11,12 +12,15 @@ from typing import Any
 from agentes import Ejecutor, oferta, servidor
 
 PRECIO = 12.5
+RETIRADA_TURNO = int(os.environ.get("VENDEDOR_RETIRADA_TURNO", "0"))
 
 
 def estrategia(
     sobre: dict[str, Any], datos: dict[str, Any]
 ) -> tuple[str, dict[str, Any]]:
-    """El vendedor nunca abre (D-41): siempre responde con `COUNTEROFFER` (D-47)."""
+    """El vendedor nunca abre (D-41): responde con `COUNTEROFFER` (D-47) o se retira."""
+    if sobre["turn"] == RETIRADA_TURNO:
+        return "WITHDRAW", {"reason": "retirada fija"}
     return "COUNTEROFFER", {"offer": oferta(datos["fixedTerms"], PRECIO)}
 
 

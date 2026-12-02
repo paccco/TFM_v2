@@ -7,7 +7,9 @@ sesión con `RESOLVE_HOLDS`.
 
 Arranque: `uv run python -m agentes.comprador`, con `COMPRADOR_ID`, `COMPRADOR_URL`,
 `COMPRADOR_PUERTO`, `COMPRADOR_TOKEN` (D-128), `COMPRADOR_VENDEDOR_ID`,
-`COMPRADOR_VENDEDOR_TARJETA` y `ORQUESTADOR_URL`.
+`COMPRADOR_VENDEDOR_TARJETA` y `ORQUESTADOR_URL`. Opcionales (`feature/fin-sin-acuerdo`):
+`COMPRADOR_RETIRADA_TURNO`, turno en que se retira, y `COMPRADOR_MAX_TURNOS`, `maxTurns` de la
+sesión.
 """
 
 import asyncio
@@ -25,6 +27,7 @@ from agentes import Ejecutor, oferta, servidor
 from orquestador.peticiones import MEDIA_PETICION, URI_EXTENSION
 
 PRECIO_APERTURA = 10.0
+RETIRADA_TURNO = int(os.environ.get("COMPRADOR_RETIRADA_TURNO", "0"))
 # shortcut: el usuario aprueba siempre tras una pausa fija (D-78); H3 pide la aprobación real.
 ESPERA_APROBACION = 1.0
 
@@ -32,7 +35,10 @@ ESPERA_APROBACION = 1.0
 def estrategia(
     sobre: dict[str, Any], datos: dict[str, Any]
 ) -> tuple[str, dict[str, Any]]:
-    """Turno 1: `PROPOSE` (D-47). Después acepta la última oferta del vendedor (D-42)."""
+    """Turno 1: `PROPOSE` (D-47). Después acepta la última oferta del vendedor (D-42).
+    En `RETIRADA_TURNO`, `WITHDRAW` en lugar de lo anterior."""
+    if sobre["turn"] == RETIRADA_TURNO:
+        return "WITHDRAW", {"reason": "retirada fija"}
     if sobre["turn"] == 1:
         return "PROPOSE", {"offer": oferta(datos["fixedTerms"], PRECIO_APERTURA)}
     return "ACCEPT", {}
@@ -108,6 +114,8 @@ async def _main() -> None:
         "validationMode": "STRICT",
         "maxRetries": 0,
     }
+    if "COMPRADOR_MAX_TURNOS" in os.environ:
+        config["maxTurns"] = int(os.environ["COMPRADOR_MAX_TURNOS"])
     cabeceras = {
         "Authorization": f"Bearer {os.environ['COMPRADOR_TOKEN']}",  # D-128
         "A2A-Extensions": URI_EXTENSION,  # D-103

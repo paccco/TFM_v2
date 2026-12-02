@@ -23,7 +23,7 @@ Las pruebas se escriben antes que el código y cada criterio de aceptación de u
   \texttt{test\_resolucion.py} & Aplicación de \texttt{RESOLVE\_HOLDS} (CU-06). \\
   \texttt{test\_cierre.py} & Envío de \texttt{SESSION\_CLOSE} y paso a \texttt{CLOSED} (CU-02). \\
   \texttt{test\_servidor.py} & El orquestador como servidor A2A: autenticación y peticiones por HTTP. \\
-  \texttt{test\_e2e.py} & Una negociación completa con procesos reales. \\
+  \texttt{test\_e2e.py} & Negociaciones completas con procesos reales: con acuerdo y sin él. \\
 \end{tabular}
 
 \section{Prueba de extremo a extremo}
@@ -41,5 +41,16 @@ La prueba espera, consultando la base de datos y con un plazo máximo, a que la 
 \end{itemize}
 
 No añade criterios nuevos: recorre de una vez los que ya cubren las pruebas de cada capa. Si falla, muestra la salida de los tres procesos.
+
+Otras tres pruebas recorren los finales sin acuerdo. Lanzan el mismo despliegue con una variable que cambia la estrategia fija de un agente (capítulo «Lanzar una negociación» del manual):
+
+\begin{tabular}{p{5.6cm}p{7.9cm}}
+  \textbf{Variable} & \textbf{Resultado comprobado} \\
+  \texttt{COMPRADOR\_RETIRADA\_TURNO = 1} & \texttt{WITHDRAWN} por el comprador, sin \texttt{lastOffers} (AC-01-16). \\
+  \texttt{VENDEDOR\_RETIRADA\_TURNO = 2} & \texttt{WITHDRAWN} por el vendedor, con el \texttt{PROPOSE} del comprador en \texttt{lastOffers} (AC-03-07). \\
+  \texttt{COMPRADOR\_MAX\_TURNOS = 2} & \texttt{NO\_AGREEMENT}, con las dos ofertas en \texttt{lastOffers} (AC-03-05). \\
+\end{tabular}
+
+En las tres se comprueban también los actos aceptados, con el \texttt{reason} de la retirada, y que solo salen los dos \texttt{SESSION\_CLOSE}: ni \texttt{AGREEMENT\_HELD} ni \texttt{RESOLVE\_HOLDS}. Tampoco hay fallos ni coerciones.
 
 La confirmación del coordinador espera un segundo tras \texttt{AGREEMENT\_HELD}. Si el orquestador tardase más en anotar los avisos, \texttt{RESOLVE\_HOLDS} los descartaría (D-95) y la comprobación de AC-05-11 fallaría.
