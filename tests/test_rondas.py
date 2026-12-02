@@ -847,3 +847,16 @@ def test_ac_04_10_instancias_distintas_completan_la_task_una_vez(
     assert t.status.state == TaskState.TASK_STATE_COMPLETED
     assert len(t.artifacts) == 1
     assert len(datos_de(t.artifacts[0].parts[0])["sessions"]) == 2
+
+
+def test_d_140_item_repetido_y_en_held_un_fallo_por_ruta(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """D-140: la aparición repetida lleva solo INVALID_CONFIG; la primera, ROUND_CONFLICT."""
+    request_id, por_item = primera_ronda(dsn, agentes, n=1)
+    poner(dsn, por_item["i0"], "HELD")
+    r = ronda_2(dsn, agentes, request_id, ["i0", "i0"])
+    assert rechazos(r) == [
+        ("ROUND_CONFLICT", "body.sessions.0.itemId"),
+        ("INVALID_CONFIG", "body.sessions.1.itemId"),
+    ]

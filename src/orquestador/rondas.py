@@ -197,7 +197,7 @@ def _conflictos(
     con_fallo = {f.field for f in validada.fallos}
     for i, item in enumerate(validada.items):
         ruta = f"body.sessions.{i}.itemId"
-        # Un fallo por ruta: un `itemId` repetido ya lleva `INVALID_CONFIG` (D-101).
+        # D-140: un `itemId` repetido ya lleva `INVALID_CONFIG`; un fallo por ruta.
         if item in ocupados and ruta not in con_fallo:
             fallos.append(Fallo("ROUND_CONFLICT", ruta))
     mantenidas = [
