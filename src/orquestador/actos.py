@@ -38,6 +38,7 @@ class Acto:
     oferta: dict[str, Any] | None = None
     reason: str | None = None
     fallos: list[Fallo] = field(default_factory=list)
+    coerciones: list[Any] = field(default_factory=list)
 
 
 def texto_seguro(texto: str) -> str:
@@ -51,6 +52,8 @@ def validar_acto(
     turn: int,
     sender: str,
     terminos: dict[str, str],
+    oferta_vigente: dict[str, Any] | None = None,
+    tolerante: bool = False,
 ) -> Acto:
     """Fallos en el orden de D-61: Task, sobre, cuerpo y coherencia."""
     parte = _parte_de_acto(task)

@@ -952,3 +952,21 @@ Decisiones tomadas al implementar CU-01 y CU-03 en `feature/turnos`.
 - **Decisión:** en `RESOLVE_HOLDS`, una aparición de `body.confirm.<i>` o `body.release.<i>` marcada con `INVALID_REQUEST` (D-114, D-116) no lleva además `NOT_HELD`, aunque su sesión no pertenezca a la petición, no esté en `HELD` o tenga `heldUntil` vencido. Cada ruta lleva un solo fallo en `rejections`. Las apariciones sin `INVALID_REQUEST`, como la primera de un `sessionId` repetido en una sola lista, se comprueban como siempre. Precisa D-116.
 - **Motivo:** el coordinador tiene que quitar primero la aparición sobrante o contradictoria. Un segundo código en la misma ruta no le dice nada útil y rompe la regla de un fallo por ruta de D-116.
 - **Descartado:** dos fallos en la misma ruta; que `NOT_HELD` gane sobre `INVALID_REQUEST`.
+
+### D-136 · Cadena numérica en los campos enteros
+- **Fecha:** 2026-12
+- **Decisión:** en R-02, R-11 y R-12, una cadena numérica tiene solo dígitos ASCII, con un signo `+` o `-` delante como mucho (`"10"`, `"-5"`). `"10.0"`, `" 10 "` o `"1e3"` no lo son: quedan como `WRONG_TYPE` no corregible. El valor convertido se valida después como cualquier entero: R-13 y, en `turn`, la comparación con el estado de R-02. Una cadena de 4300 cifras o más es `OUT_OF_RANGE` (D-133). Precisa R-02, R-11 y R-12.
+- **Motivo:** la conversión tiene que ser determinista y no interpretar el valor (D-31). Un número escrito con decimales o exponente ya no es una cadena numérica sin ambigüedad.
+- **Descartado:** admitir espacios alrededor; admitir cualquier entero escrito, como `"10.0"` o `"1e3"`.
+
+### D-137 · Valor normalizado que incumple R-13
+- **Fecha:** 2026-12
+- **Decisión:** en `TOLERANT`, si un valor corregido por R-10, R-11 o R-12 queda fuera de rango o exigiría redondear (R-13), su ruta lleva solo el código de R-13 (`OUT_OF_RANGE` o `PRECISION_EXCEEDED`). No se registra la coerción y el intento pasa a reintento. En `STRICT` no se normaliza: la ruta lleva `INVALID_FORMAT` o `WRONG_TYPE`. Precisa R-10 a R-13 y D-39.
+- **Motivo:** el formato se podía corregir; lo que impide aceptar el acto es el valor. Un fallo por ruta le dice al agente qué cambiar.
+- **Descartado:** los dos fallos en la misma ruta; normalizar también en `STRICT`.
+
+### D-138 · Normalización de la oferta de un `ACCEPT`
+- **Fecha:** 2026-12
+- **Decisión:** en R-08, la oferta de un sobre `ACCEPT` se normaliza con todas las reglas corregibles de la oferta (R-05, R-09 a R-12) antes de compararla con la vigente. Si queda algún fallo no corregible, es R-14. Se registra una sola coerción, `ACT_BODY_MISMATCH` en `body.offer`, con la oferta recibida como valor original y `null` como valor corregido. Las correcciones internas de la oferta no se registran aparte. Precisa D-73 y R-08.
+- **Motivo:** la oferta se descarta entera; lo que importa en la traza es que se descartó y cuál era.
+- **Descartado:** normalizar solo el formato de los valores; registrar cada corrección interna.
