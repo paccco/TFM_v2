@@ -57,6 +57,20 @@ Una petición con fallos no crea nada: la Task termina en \texttt{TASK\_STATE\_R
 
 El mensaje de estado lleva un sobre con \texttt{sender = ORCHESTRATOR}. Si no se pudo leer un \texttt{type} de petición válido, va sin sobre, porque no hay un valor correcto que poner (D-106).
 
+Si el \texttt{sender} falta o no es una cadena, la petición lleva solo ese fallo en \texttt{envelope.sender}. Sin comprador no hay con quién comparar: no se añade \texttt{UNKNOWN\_REQUEST} ni \texttt{NOT\_AUTHORIZED}. Los demás fallos de estructura y los de configuración sí aparecen (D-134, AC-04-32).
+
+\subsection{Peticiones repetidas}
+
+El coordinador puede reenviar una petición si no sabe si llegó, por ejemplo tras un corte de red. Una petición con el mismo \texttt{sender} y el mismo \texttt{messageId} que otra anterior no se procesa de nuevo: se responde con la Task de la original, en su estado actual, y no se escribe nada (D-98). Vale para \texttt{OPEN\_ROUND} y \texttt{RESOLVE\_HOLDS}, y también si la original se rechazó (AC-04-18, AC-06-17).
+
+Se comprueba en dos momentos:
+\begin{itemize}
+  \item Antes de validar: se busca la entrada en el registro de peticiones (flujo 2a).
+  \item Al escribir: si las dos copias llegan a la vez, las dos pasan la primera comprobación. El índice único sobre \texttt{sender} y \texttt{messageId} del registro hace que la segunda transacción falle; se descarta entera y se responde con la Task de la primera (flujo 6b, AC-04-19, AC-06-18).
+\end{itemize}
+
+Solo cuenta un \texttt{sender} que es la identidad autenticada. Si no lo es, la petición no se busca como repetida: se valida y se rechaza con \texttt{NOT\_AUTHORIZED}, y su entrada no ocupa el par \texttt{sender} y \texttt{messageId} (D-128, AC-04-29).
+
 \subsection{\texttt{RESOLVE\_HOLDS}}
 
 Con \texttt{RESOLVE\_HOLDS}, el coordinador confirma o libera los acuerdos provisionales de una petición (D-84, D-88). El Message tiene la misma forma que \texttt{OPEN\_ROUND}. Las dos listas son obligatorias, aunque una puede ir vacía:
@@ -89,7 +103,13 @@ Además de los fallos de estructura, \texttt{RESOLVE\_HOLDS} tiene sus propios r
   \texttt{NOT\_HELD} \newline \texttt{body.confirm.<i>} \newline \texttt{body.release.<i>} & La sesión no es de la petición, no está en \texttt{HELD} o su \texttt{heldUntil} ha vencido. Solo lleva la ruta, sin el estado de la sesión (D-111, D-112). \\
 \end{tabular}
 
-Si el \texttt{requestId} tiene cualquier fallo, no se comprueban las sesiones y no aparece ningún \texttt{NOT\_HELD} (D-117). En la entrada del registro de peticiones, la ronda es la última que se abrió en la petición; si el \texttt{requestId} falla, la entrada no lleva ni \texttt{requestId} ni ronda (D-118).
+Si el \texttt{requestId} tiene cualquier fallo, no se comprueban las sesiones y no aparece ningún \texttt{NOT\_HELD} (D-117). Lo mismo pasa si falla el \texttt{sender}: lleva solo su fallo, sin \texttt{UNKNOWN\_REQUEST} ni \texttt{NOT\_HELD}, aunque sí con los \texttt{INVALID\_REQUEST} que correspondan (D-134, AC-06-25).
+
+Cada ruta lleva un solo fallo. Si una aparición ya tiene \texttt{INVALID\_REQUEST}, no lleva además \texttt{NOT\_HELD}, aunque su sesión tampoco esté en \texttt{HELD}: el coordinador tiene que quitar antes la aparición sobrante. La primera aparición de un \texttt{sessionId} repetido en una sola lista no está marcada, así que sí se comprueba (D-135, AC-06-26).
+
+En la entrada del registro de peticiones, la ronda es la última que se abrió en la petición; si el \texttt{requestId} falla o no se llegó a comprobar porque falla el \texttt{sender}, la entrada no lleva ni \texttt{requestId} ni ronda (D-118, D-134).
+
+Las sesiones resueltas se escriben siempre en el mismo orden, el de su \texttt{sessionId}. Así, dos peticiones que resuelven sesiones en común no se bloquean entre sí en la base de datos.
 
 \section{Turnos con los agentes}
 
