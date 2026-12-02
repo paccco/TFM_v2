@@ -4,9 +4,9 @@ Una tarjeta por fichero: `CU-xx-<tema>.md`, a partir de `docs/contexto/plantilla
 
 | ID | Título | Estado |
 |---|---|---|
-| CU-01 | Procesar el turno de apertura | aprobado |
-| CU-02 | Cerrar la sesión | aprobado |
-| CU-03 | Procesar un turno de negociación (turno ≥ 2) | aprobado |
+| CU-01 | Procesar el turno de apertura | implementado |
+| CU-02 | Cerrar la sesión | implementado |
+| CU-03 | Procesar un turno de negociación (turno ≥ 2) | implementado |
 | CU-04 | Aceptar `OPEN_ROUND` y arrancar la ronda | aprobado |
 | CU-05 | Enviar `AGREEMENT_HELD` | aprobado |
 | CU-06 | Aplicar `RESOLVE_HOLDS` | aprobado |
