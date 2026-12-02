@@ -341,10 +341,7 @@ def _validar_config(
         fallos.add(Fallo("INVALID_CONFIG", f"{ruta}.openingPartyId"))
 
     modo = _texto(config, "validationMode", ruta, fallos)
-    if modo == "TOLERANT":
-        # Límite de v0.1.0 (roadmap): feature/autocorreccion lo levanta.
-        fallos.add(Fallo("INVALID_CONFIG", f"{ruta}.validationMode"))
-    elif modo is not None and modo != "STRICT":
+    if modo is not None and modo not in ("STRICT", "TOLERANT"):  # D-11
         fallos.add(Fallo("UNKNOWN_VALUE", f"{ruta}.validationMode"))
 
     efectiva = {
