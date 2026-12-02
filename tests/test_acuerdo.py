@@ -277,6 +277,22 @@ def test_ac_05_14_held_until_vencido_sigue_con_cu_07_sin_soltar_el_arrendamiento
     assert llamadas == [(sid, True, ent.instancia)]
 
 
+def test_ac_05_14_de_punta_a_punta_cierra_con_hold_expired(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """2a sin sustituir CU-07: solo salen los dos `SESSION_CLOSE`, con `HOLD_EXPIRED`, y los
+    `AGREEMENT_HELD` pendientes quedan descartados (D-95, D-107, D-122)."""
+    ent, sid, agente = sembrar(dsn, agentes, held_until="2000-01-01 00:00:00+00")
+    asyncio.run(avisar_acuerdo(ent, sid))
+    s = sesion(dsn)
+    assert s["estado"] == "CLOSED"
+    assert s["resultado"]["releaseReason"] == "HOLD_EXPIRED"
+    assert s["envios_agreement"] == {COMPRADOR: "DESCARTADO", VENDEDOR: "DESCARTADO"}
+    assert sorted(ll.parte for ll in agente.llamadas) == sorted([COMPRADOR, VENDEDOR])
+    assert {cuerpo_de(ll)["outcome"] for ll in agente.llamadas} == {"RELEASED"}
+    assert {e[0] for e in envios(dsn)} == {"SESSION_CLOSE"}
+
+
 @pytest.mark.parametrize(
     "cambio",
     [

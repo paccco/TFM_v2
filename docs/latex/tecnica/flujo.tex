@@ -124,9 +124,3 @@ Coordinador    Orquestador           Comprador  Vendedor
 \end{verbatim}
 
 El coordinador y el negociador del comprador viven en el mismo proceso (D-80). El negociador recibe \texttt{AGREEMENT\_HELD} y avisa al coordinador, que confirma con \texttt{RESOLVE\_HOLDS} como cliente A2A del orquestador (D-87). La confirmación la aplica el manejador de la petición y el cierre lo lanza la misma instancia (CU-06, D-115).
-
-\section{Pendiente}
-
-\begin{itemize}
-  \item Retomar una sesión de una instancia caída (\texttt{feature/recuperacion}). Lo que se guarda ya lo permite: en \texttt{READY} se reenvía el mismo \texttt{messageId}; en \texttt{AWAITING\_TASK} se sigue sondeando la misma Task con el tiempo que le queda, y en \texttt{HELD} y \texttt{CLOSING} solo se envía a las partes que siguen pendientes.
-  \end{itemize}
