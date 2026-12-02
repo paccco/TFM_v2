@@ -197,7 +197,12 @@ def test_retirada_en_el_turno_1(dsn: str, desplegar: Desplegar) -> None:
     desplegar({"COMPRADOR_RETIRADA_TURNO": "1"})
     s = _esperar_cierre(dsn)
 
-    assert s["resultado"] == {"outcome": "WITHDRAWN", "withdrawnBy": COMPRADOR}
+    # El `reason` se guarda con el resultado, pero `SESSION_CLOSE` no lo lleva (AC-02-03).
+    assert s["resultado"] == {
+        "outcome": "WITHDRAWN",
+        "withdrawnBy": COMPRADOR,
+        "reason": "retirada fija",
+    }
     assert registro(
         dsn, "SELECT turn, emisor, tipo, oferta, reason FROM actos_aceptados"
     ) == [(1, COMPRADOR, "WITHDRAW", None, "retirada fija")]
@@ -212,6 +217,7 @@ def test_retirada_en_el_turno_2(dsn: str, desplegar: Desplegar) -> None:
     assert s["resultado"] == {
         "outcome": "WITHDRAWN",
         "withdrawnBy": VENDEDOR,
+        "reason": "retirada fija",
         "lastOffers": [{"partyId": COMPRADOR, "offer": OFERTA_APERTURA}],
     }
     assert registro(
