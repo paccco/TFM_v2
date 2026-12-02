@@ -58,6 +58,8 @@ Si todo es correcto, la ronda recibe el número siguiente. En el registro de la 
 
 La petición y sus sesiones se leen en una sola consulta, así que se comprueba siempre una foto coherente. La ronda se añade con una escritura condicionada a la versión del registro de la petición. Si dos \texttt{OPEN\_ROUND} de la misma petición llegan a la vez, solo uno puede escribir. El otro deshace su transacción, vuelve a leer y se evalúa de nuevo: como la ronda que entró sigue en curso, se rechaza con \texttt{ROUND\_CONFLICT} (flujo 6a, D-101, AC-04-20).
 
+\texttt{RESOLVE\_HOLDS} no cambia la versión de la petición. Si resuelve una partida justo entre la lectura y la escritura de una ronda nueva, esa partida puede quedar anotada como mantenida aunque ya haya salido de \texttt{HELD}. Solo afecta a la lista \texttt{mantenidas}, que sirve para la traza (D-83): ninguna sesión cambia por ello. CU-04 solo exige la versión en \texttt{OPEN\_ROUND} y en las salidas de \texttt{CREATED}.
+
 \subsection{Rechazos}
 
 Una petición con fallos no crea nada: la Task termina en \texttt{TASK\_STATE\_REJECTED} y su mensaje de estado lleva todos los fallos, ordenados por ruta (D-89, D-101). Los índices se ordenan como números, así que \texttt{sessions.2} va antes que \texttt{sessions.10}.
