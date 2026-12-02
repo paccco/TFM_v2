@@ -10,6 +10,8 @@ Arranque: `uv run python -m agentes.comprador`, con `COMPRADOR_ID`, `COMPRADOR_U
 `COMPRADOR_VENDEDOR_TARJETA` y `ORQUESTADOR_URL`. Opcionales (`feature/fin-sin-acuerdo`):
 `COMPRADOR_RETIRADA_TURNO`, turno en que se retira, y `COMPRADOR_MAX_TURNOS`, `maxTurns` de la
 sesión. `COMPRADOR_MODO`, `validationMode` de la sesión (`feature/autocorreccion`).
+`COMPRADOR_PLAZO`, `holdTimeoutSeconds` de la sesión; con él, el coordinador no confirma y deja
+vencer el plazo (`feature/caducidad-plazo`, CU-07).
 """
 
 import asyncio
@@ -28,6 +30,7 @@ from orquestador.peticiones import MEDIA_PETICION, URI_EXTENSION
 
 PRECIO_APERTURA = 10.0
 RETIRADA_TURNO = int(os.environ.get("COMPRADOR_RETIRADA_TURNO", "0"))
+PLAZO = os.environ.get("COMPRADOR_PLAZO")
 # shortcut: el usuario aprueba siempre tras una pausa fija (D-78); H3 pide la aprobación real.
 ESPERA_APROBACION = 1.0
 
@@ -63,7 +66,7 @@ class Coordinador:
 
     async def aviso(self, sobre: dict[str, Any], datos: dict[str, Any]) -> None:
         """`AGREEMENT_HELD` se responde enseguida; la confirmación va aparte (D-64)."""
-        if sobre["type"] == "AGREEMENT_HELD":
+        if sobre["type"] == "AGREEMENT_HELD" and PLAZO is None:
             tarea = asyncio.create_task(self._confirmar(sobre["sessionId"]))
             self._confirmaciones.add(tarea)
             tarea.add_done_callback(self._confirmaciones.discard)
@@ -114,6 +117,8 @@ async def _main() -> None:
         "validationMode": os.environ.get("COMPRADOR_MODO", "STRICT"),
         "maxRetries": 0,
     }
+    if PLAZO is not None:
+        config["holdTimeoutSeconds"] = int(PLAZO)
     if "COMPRADOR_MAX_TURNOS" in os.environ:
         config["maxTurns"] = int(os.environ["COMPRADOR_MAX_TURNOS"])
     cabeceras = {
