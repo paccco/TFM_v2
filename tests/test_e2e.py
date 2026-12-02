@@ -301,3 +301,47 @@ def test_caducidad_del_plazo_sin_confirmar(dsn: str, desplegar: Desplegar) -> No
     ]
     # AC-07-06: ni `RESOLVE_HOLDS` ni ninguna entrada de la caducidad.
     assert registro(dsn, "SELECT tipo FROM registro_peticiones") == [("OPEN_ROUND",)]
+
+
+def test_dos_partidas_y_segunda_ronda_con_una_mantenida(
+    dsn: str, desplegar: Desplegar
+) -> None:
+    """`feature/varias-sesiones` (CU-04, CU-06, D-79): ronda 1 con dos partidas en paralelo;
+    la 2 termina sin acuerdo (`maxTurns = 2`) y la 1 queda en `HELD`. La ronda 2 renegocia
+    solo la 2 con la 1 mantenida, y un `RESOLVE_HOLDS` confirma las dos."""
+    desplegar({"COMPRADOR_PARTIDAS": "2"})
+    for _ in range(600):
+        estados = registro(dsn, "SELECT estado FROM sesiones")
+        if len(estados) == 3 and all(e == ("CLOSED",) for e in estados):
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail(f"las sesiones no llegaron a CLOSED: {estados}")
+
+    sesiones = registro(
+        dsn,
+        "SELECT ronda, item_id, session_id::text, resultado->>'outcome' FROM sesiones"
+        " ORDER BY ronda, item_id",
+    )
+    assert [s[:2] + s[3:] for s in sesiones] == [
+        (1, "partida-1", "AGREEMENT"),
+        (1, "partida-2", "NO_AGREEMENT"),
+        (2, "partida-2", "AGREEMENT"),
+    ]
+    [(rondas,)] = registro(dsn, "SELECT rondas FROM peticiones")
+    assert [r["numero"] for r in rondas] == [1, 2]
+    assert rondas[1]["mantenidas"] == [
+        {"itemId": "partida-1", "sessionId": sesiones[0][2]}
+    ]
+
+    # Dos rondas aceptadas y un único RESOLVE_HOLDS, de la ronda 2, con las dos partidas.
+    peticiones = registro(
+        dsn,
+        "SELECT tipo, ronda, resultado, codigos FROM registro_peticiones ORDER BY id",
+    )
+    assert peticiones == [
+        ("OPEN_ROUND", 1, "ACEPTADA", []),
+        ("OPEN_ROUND", 2, "ACEPTADA", []),
+        ("RESOLVE_HOLDS", 2, "ACEPTADA", []),
+    ]
+    assert registro(dsn, "SELECT * FROM fallos") == []
