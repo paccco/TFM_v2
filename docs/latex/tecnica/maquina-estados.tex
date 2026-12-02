@@ -41,7 +41,7 @@ Una sesión sale de \texttt{HELD} cuando el comprador la resuelve con \texttt{RE
 
 \begin{tabular}{p{3cm}p{10.5cm}}
   \textbf{Subestado} & \textbf{Qué hay guardado} \\
-  \texttt{READY} & \texttt{turn}, \texttt{attempt} y el \texttt{messageId} del intento (D-66). Aún no se ha llamado al agente. \\
+  \texttt{READY} & \texttt{turn}, \texttt{attempt} y el \texttt{messageId} del intento (D-66). Aún no se ha llamado al agente. En un reintento, el \texttt{retryReason} y el \texttt{taskId} del intento anterior no se guardan aparte: se leen de la tabla \texttt{fallos}, por \texttt{turn} y \texttt{attempt − 1}. \\
   \texttt{AWAITING\_TASK} & Además, el \texttt{taskId} que se sondea, el instante de inicio del intento y el \texttt{contextId} de la parte (D-58). \\
 \end{tabular}
 
@@ -55,12 +55,15 @@ Solo se guardan los puntos en los que el orquestador espera a la red. La validac
   \texttt{COUNTEROFFER} en el último turno & Acto aceptado; \texttt{CLOSING} con \texttt{NO\_AGREEMENT} y \texttt{lastOffers}. La oferta vigente no cambia (D-54, D-57). \\
   \texttt{ACCEPT} & Acto aceptado; \texttt{HELD} con la oferta vigente como oferta acordada y \texttt{heldUntil} = instante del acto + \texttt{holdTimeoutSeconds} (D-86). \\
   \texttt{WITHDRAW} & Acto aceptado; \texttt{CLOSING} con \texttt{WITHDRAWN}, \texttt{withdrawnBy}, \texttt{reason} si la hay y \texttt{lastOffers} (D-82). \\
-  Fallo del intento & Cada fallo al registro; \texttt{CLOSING} con \texttt{ABORTED}, \texttt{abortReason = RETRIES\_EXHAUSTED}, \texttt{lastFailure} y \texttt{lastOffers} (D-07, D-53, D-61). \\
+  Fallo del intento con \texttt{attempt − 1} < \texttt{maxRetries} & Cada fallo al registro; \texttt{READY} en el mismo turno, con \texttt{attempt + 1} y \texttt{messageId} nuevo (D-08, D-51, D-66). \\
+  Fallo del intento con \texttt{attempt − 1} = \texttt{maxRetries} & Cada fallo al registro; \texttt{CLOSING} con \texttt{ABORTED}, \texttt{abortReason = RETRIES\_EXHAUSTED}, \texttt{lastFailure} y \texttt{lastOffers} (D-07, D-53, D-61). \\
 \end{tabular}
 
 \texttt{lastOffers} es la última oferta aceptada de cada parte que llegó a ofertar, sacada del registro de actos aceptados. Incluye el \texttt{COUNTEROFFER} del último turno. Si nadie ofertó, no aparece (D-82).
 
-En esta versión, \texttt{maxRetries} es siempre 0, así que el primer fallo agota los reintentos y aborta la sesión. El reintento con \texttt{attempt + 1} y \texttt{retryReason} está pendiente de implementar (\texttt{feature/reintentos-aborto}).
+\texttt{maxRetries} cuenta reintentos, no intentos: con el valor por defecto, 2, un turno tiene hasta tres intentos, y con 0 el primer fallo aborta la sesión (D-51). Los fallos de un intento y la transición siguiente se escriben en la misma transacción. Un reintento no reinicia nada más: mantiene el turno, la oferta vigente y el \texttt{contextId} de la parte, si algún intento lo obtuvo (AC-01-02, AC-03-18).
+
+Si el intento que agota los reintentos tiene varios fallos, \texttt{lastFailure} es el primero en el orden Task, sobre, cuerpo y coherencia (D-61, AC-03-20). Con \texttt{maxRetries = 2}, por ejemplo, una Task en \texttt{TASK\_STATE\_FAILED}, una respuesta con un Message y un \texttt{WITHDRAW} con un \texttt{reason} numérico dejan tres filas en \texttt{fallos}, con \texttt{attempt} 1, 2 y 3, y la sesión en \texttt{ABORTED} con \texttt{lastFailure = \{WRONG\_TYPE, body.reason\}}.
 
 \section{Acuerdo provisional}
 

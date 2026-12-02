@@ -119,6 +119,25 @@ application/vnd.tfm.negociacion.control+json:
 
 En el turno 1, \texttt{allowedActs} es \texttt{[PROPOSE, WITHDRAW]} y no hay \texttt{lastOffer} (D-47). \texttt{turnsLeft} cuenta el turno actual: \texttt{maxTurns − turn + 1}. El \texttt{messageId} es el guardado para el intento (D-66). El \texttt{contextId} solo va desde el segundo turno de cada parte: en el primero, el orquestador guarda el que devuelve el agente (D-20).
 
+\subsection{Reintento}
+
+Si un intento falla y quedan reintentos, el orquestador repite el \texttt{TURN\_REQUEST} del mismo turno con un \texttt{messageId} nuevo y \texttt{attempt + 1} (D-08, D-51). El cuerpo lleva además \texttt{retryReason}: los fallos del intento anterior, con su \texttt{code} y su \texttt{field}, en el orden de validación (D-48, D-50, D-61). Si ese intento tuvo Task, el Message lleva \texttt{referenceTaskIds} con su \texttt{taskId}:
+
+\begin{verbatim}
+Message:
+  { "messageId": "<nuevo>", "contextId": "...",
+    "referenceTaskIds": ["<taskId del intento 1>"], ... }
+
+Part data:
+  { ..., "attempt": 2,
+    "retryReason": [ { "code": "WRONG_TYPE",
+                       "field": "body.reason" } ] }
+\end{verbatim}
+
+No llevan \texttt{referenceTaskIds} los reintentos tras un intento sin Task: error de red (\texttt{AGENT\_UNREACHABLE}), error A2A (\texttt{AGENT\_ERROR}), respuesta con un Message (\texttt{MISSING\_ACT}) o tiempo agotado antes de recibir la Task (\texttt{TURN\_TIMEOUT}) (AC-01-22, AC-01-27). El \texttt{contextId} va si algún intento anterior lo obtuvo (AC-03-18). Los códigos de \texttt{retryReason} son los del registro de fallos: los de la tabla «Fallos de un intento» del capítulo «Flujo de una sesión» y los de la validación del acto. Su \texttt{field} es \texttt{task}, o una ruta que empieza por \texttt{envelope} o por \texttt{body} (AC-01-19).
+
+La Task del intento fallido no se vuelve a consultar, así que una respuesta suya que llegue tarde no cambia nada (AC-01-18).
+
 \subsection{El acto}
 
 El agente responde con una Task que, al completarse, lleva un solo Artifact con una sola Part \texttt{data} de \texttt{mediaType} \texttt{application/vnd.tfm.negociacion.acto+json} (D-19, D-23). El sobre del Artifact devuelve el \texttt{sessionId} y el \texttt{turn} recibidos, con el tipo del acto y su \texttt{partyId} como \texttt{sender} (D-28, D-30):
@@ -132,7 +151,7 @@ Part data:
   { "offer": { ..., "unitPrice": 11.75, ... } }
 \end{verbatim}
 
-La validación es siempre estricta en esta versión (D-11): cualquier fallo de R-01 a R-17 se registra sin corregir y aborta la sesión.
+La validación es siempre estricta en esta versión (D-11): cualquier fallo de R-01 a R-17 se registra sin corregir y hace fallar el intento, que pasa a reintento o, si se agotaron, aborta la sesión.
 
 \subsection{Números exactos}
 

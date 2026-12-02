@@ -20,7 +20,7 @@ En \texttt{CLOSING} y \texttt{CLOSED}, la columna \texttt{resultado} dice cómo 
   \texttt{RELEASED} & El comprador liberó el acuerdo provisional con \texttt{RESOLVE\_HOLDS}, y \texttt{releaseReason} vale \texttt{BUYER\_DECISION}. \\
   \texttt{WITHDRAWN} & Una parte se retiró. \texttt{withdrawnBy} dice cuál y \texttt{reason}, su motivo si lo dio. \\
   \texttt{NO\_AGREEMENT} & Se agotaron los turnos sin acuerdo: la última respuesta fue un \texttt{COUNTEROFFER} en el turno \texttt{maxTurns}. \\
-  \texttt{ABORTED} & Un agente falló. \texttt{lastFailure} dice el primer fallo, con su código y su campo. \\
+  \texttt{ABORTED} & Un agente falló en todos los intentos de un turno: el primero y sus \texttt{maxRetries} reintentos. \texttt{lastFailure} dice el primer fallo del último intento, con su código y su campo. Los fallos de cada intento están en la tabla \texttt{fallos}, por \texttt{turn} y \texttt{attempt}. \\
 \end{tabular}
 
 En todos los casos salvo \texttt{AGREEMENT}, \texttt{lastOffers} recoge la última oferta de cada parte que llegó a ofertar. Si nadie ofertó, por ejemplo con una retirada en el turno 1, no aparece. Con \texttt{NO\_AGREEMENT} incluye el \texttt{COUNTEROFFER} del último turno.
