@@ -245,3 +245,36 @@ def test_contraoferta_en_el_ultimo_turno(dsn: str, desplegar: Desplegar) -> None
         dsn, "SELECT turn, emisor, tipo FROM actos_aceptados ORDER BY turn"
     ) == [(1, COMPRADOR, "PROPOSE"), (2, VENDEDOR, "COUNTEROFFER")]
     _comprobar_fin_sin_acuerdo(dsn)
+
+
+def test_tolerante_corrige_la_contraoferta_del_vendedor(
+    dsn: str, desplegar: Desplegar
+) -> None:
+    """AC-01-06, AC-01-08 y AC-03-15 de punta a punta: en `TOLERANT`, el `COUNTEROFFER` del
+    vendedor llega con `type = "counteroffer"` y `unitPrice = "12,50 €"`. Se corrige, se
+    registra cada coerción y la negociación termina con acuerdo, sin fallos."""
+    desplegar({"COMPRADOR_MODO": "TOLERANT", "VENDEDOR_FORMATO_LIBRE": "1"})
+    s = _esperar_cierre(dsn)
+
+    assert s["resultado"] == {"outcome": "AGREEMENT", "agreedOffer": OFERTA_ACORDADA}
+    assert registro(dsn, "SELECT turn, tipo FROM actos_aceptados ORDER BY turn") == [
+        (1, "PROPOSE"),
+        (2, "COUNTEROFFER"),
+        (3, "ACCEPT"),
+    ]
+    assert registro(
+        dsn,
+        "SELECT turn, code, field, original, corregido, decision FROM coerciones"
+        " ORDER BY id",
+    ) == [
+        (2, "INVALID_FORMAT", "envelope.type", "counteroffer", "COUNTEROFFER", "R-03"),
+        (
+            2,
+            "INVALID_FORMAT",
+            "body.offer.unitPrice",
+            "12,50 €",
+            Decimal("12.50"),
+            "R-10",
+        ),
+    ]
+    assert registro(dsn, "SELECT * FROM fallos") == []
