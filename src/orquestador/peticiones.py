@@ -117,11 +117,11 @@ def validar_peticion(
         return PeticionValidada(tipo, sender, [Fallo("INVALID_MESSAGE", "message")])
 
     fallos: set[Fallo] = set()
-    _validar_sobre(sobre, tipo, sender, identidad, fallos)
+    _validar_sobre(sobre, sender, identidad, fallos)
     cuerpo = MessageToDict(mensaje.parts[0].data)
     if tipo == RESOLVE_HOLDS:
         request_id, confirm, release = _validar_resolucion(
-            cuerpo, sender == identidad, fallos
+            cuerpo, sender, identidad, fallos
         )
         return PeticionValidada(
             tipo,
@@ -189,7 +189,6 @@ def _campos_no_definidos(
 
 def _validar_sobre(
     sobre: dict[str, Any],
-    tipo: str | None,
     sender: str | None,
     identidad: str,
     fallos: set[Fallo],
@@ -206,20 +205,22 @@ def _validar_sobre(
 
 
 def _validar_resolucion(
-    cuerpo: Any, es_la_identidad: bool, fallos: set[Fallo]
+    cuerpo: Any, sender: str | None, identidad: str, fallos: set[Fallo]
 ) -> tuple[str | None, list[str | None], list[str | None]]:
     """Cuerpo de `RESOLVE_HOLDS` (D-88, D-92) e `INVALID_REQUEST` (D-114, D-116).
 
-    Devuelve el `requestId` solo si no tiene fallos (D-117). Un `sender` que no es la
-    identidad da `UNKNOWN_REQUEST`, nunca `NOT_AUTHORIZED` (D-113, D-128).
+    Devuelve el `requestId` solo si no tiene fallos (D-117) y `sender` tampoco (D-134). Un
+    `sender` que no es la identidad da `UNKNOWN_REQUEST`, nunca `NOT_AUTHORIZED` (D-113,
+    D-128); uno que falta o no es cadena no da nada más que su fallo (D-134).
     """
     if not isinstance(cuerpo, dict):
         fallos.add(Fallo("WRONG_TYPE", "body"))
         return None, [], []
     _campos_no_definidos(cuerpo, {"requestId", "confirm", "release"}, "body", fallos)
     request_id = _texto(cuerpo, "requestId", "body", fallos)
-    if request_id is not None and not es_la_identidad:
-        fallos.add(Fallo("UNKNOWN_REQUEST", "body.requestId"))
+    if request_id is not None and sender != identidad:
+        if sender is not None:
+            fallos.add(Fallo("UNKNOWN_REQUEST", "body.requestId"))
         request_id = None
 
     listas: dict[str, list[str | None]] = {}
@@ -267,10 +268,11 @@ def _validar_cuerpo(
     _campos_no_definidos(cuerpo, {"requestId", "sessions"}, "body", fallos)
     if "requestId" in cuerpo:
         # Límite de v0.1.0 (roadmap): feature/varias-sesiones implementa la ronda ≥ 2.
-        codigo = (
-            "UNKNOWN_REQUEST" if isinstance(cuerpo["requestId"], str) else "WRONG_TYPE"
-        )
-        fallos.add(Fallo(codigo, "body.requestId"))
+        # D-134: sin `sender` no hay comprador con el que comparar el `requestId`.
+        if not isinstance(cuerpo["requestId"], str):
+            fallos.add(Fallo("WRONG_TYPE", "body.requestId"))
+        elif sender is not None:
+            fallos.add(Fallo("UNKNOWN_REQUEST", "body.requestId"))
 
     if "sessions" not in cuerpo:
         fallos.add(Fallo("MISSING_FIELD", "body.sessions"))
