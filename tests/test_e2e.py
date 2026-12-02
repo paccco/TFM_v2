@@ -278,3 +278,26 @@ def test_tolerante_corrige_la_contraoferta_del_vendedor(
         ),
     ]
     assert registro(dsn, "SELECT * FROM fallos") == []
+
+
+def test_caducidad_del_plazo_sin_confirmar(dsn: str, desplegar: Desplegar) -> None:
+    """CU-07: con `holdTimeoutSeconds = 1` y sin `RESOLVE_HOLDS`, la búsqueda libera la sesión
+    por plazo (D-86, D-121) y la cierra con `HOLD_EXPIRED` a las dos partes (D-122)."""
+    desplegar({"COMPRADOR_PLAZO": "1"})
+    s = _esperar_cierre(dsn)
+
+    assert s["resultado"]["outcome"] == "RELEASED"
+    assert s["resultado"]["releaseReason"] == "HOLD_EXPIRED"
+    assert sorted(s["resultado"]["lastOffers"], key=lambda o: o["partyId"]) == [
+        {"partyId": COMPRADOR, "offer": OFERTA_APERTURA},
+        {"partyId": VENDEDOR, "offer": OFERTA_ACORDADA},
+    ]
+    envios = registro(dsn, "SELECT tipo, parte, resultado FROM envios_control")
+    assert sorted(envios) == [
+        ("AGREEMENT_HELD", COMPRADOR, "ENVIADO"),
+        ("AGREEMENT_HELD", VENDEDOR, "ENVIADO"),
+        ("SESSION_CLOSE", COMPRADOR, "ENVIADO"),
+        ("SESSION_CLOSE", VENDEDOR, "ENVIADO"),
+    ]
+    # AC-07-06: ni `RESOLVE_HOLDS` ni ninguna entrada de la caducidad.
+    assert registro(dsn, "SELECT tipo FROM registro_peticiones") == [("OPEN_ROUND",)]
