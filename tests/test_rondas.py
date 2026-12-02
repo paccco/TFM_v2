@@ -783,10 +783,15 @@ def test_ac_04_20_dos_rondas_distintas_a_la_vez(
     ent = entorno(dsn, agentes)
     leer = rondas.leer_peticion
     adelantada: list[rondas.Recepcion] = []
+    lecturas: list[str] = []
+    primera = True
 
     async def leer_y_dejar_pasar(*args: Any) -> Any:
+        nonlocal primera
         leida = await leer(*args)
-        if not adelantada:
+        lecturas.append("primera" if primera else "otra")
+        if primera:  # solo la primera lectura; la otra ronda lee sin interrupción
+            primera = False
             m = mensaje(
                 config(agentes), message_id="otra", request_id=request_id, items=["i1"]
             )
@@ -798,6 +803,8 @@ def test_ac_04_20_dos_rondas_distintas_a_la_vez(
     r = ronda_2(dsn, agentes, request_id, ["i0"])
 
     assert adelantada[0].task.status.state == TaskState.TASK_STATE_WORKING
+    # Esta ronda leyó dos veces: la escritura por versión falló y se releyó (flujo 6a).
+    assert lecturas == ["primera", "otra", "otra"]
     assert rechazos(r) == [("ROUND_CONFLICT", "body.requestId")]
     [(rondas_guardadas,)] = filas(dsn, "SELECT rondas FROM peticiones")
     assert [x["numero"] for x in rondas_guardadas] == [1, 2]

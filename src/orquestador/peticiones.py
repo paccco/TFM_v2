@@ -79,6 +79,9 @@ class PeticionValidada:
     # comprobar aún contra la base de datos. En las listas de RESOLVE_HOLDS, None marca un
     # elemento que no es cadena.
     request_id: str | None = None
+    # OPEN_ROUND: el `itemId` de cada entrada de `sessions` por posición, o None si no se
+    # pudo leer; para `ROUND_CONFLICT` en su ruta (D-100, D-105).
+    items: list[str | None] = field(default_factory=list)
     confirm: list[str | None] = field(default_factory=list)
     release: list[str | None] = field(default_factory=list)
 
@@ -133,7 +136,7 @@ def validar_peticion(
             release=release,
         )
     if tipo == OPEN_ROUND:
-        sesiones, request_id = _validar_cuerpo(
+        sesiones, request_id, items = _validar_cuerpo(
             cuerpo, sender, identidad, origenes, fallos
         )
         return PeticionValidada(
@@ -142,6 +145,7 @@ def validar_peticion(
             sorted(fallos, key=clave_de_ruta),
             sesiones,
             request_id=request_id,
+            items=items,
         )
     return PeticionValidada(tipo, sender, sorted(fallos, key=clave_de_ruta))
 
@@ -270,11 +274,11 @@ def _validar_cuerpo(
     identidad: str,
     origenes: frozenset[Origen],
     fallos: set[Fallo],
-) -> tuple[list[SesionPedida], str | None]:
+) -> tuple[list[SesionPedida], str | None, list[str | None]]:
     """Cuerpo de `OPEN_ROUND` (D-88, D-92) y restricciones entre sesiones (D-102)."""
     if not isinstance(cuerpo, dict):
         fallos.add(Fallo("WRONG_TYPE", "body"))
-        return [], None
+        return [], None, []
     _campos_no_definidos(cuerpo, {"requestId", "sessions"}, "body", fallos)
     # Ronda ≥ 2: el `requestId` se comprueba contra la base de datos (CU-04 paso 4), solo si
     # `sender` no tiene fallo (D-134, D-128).
@@ -286,25 +290,28 @@ def _validar_cuerpo(
 
     if "sessions" not in cuerpo:
         fallos.add(Fallo("MISSING_FIELD", "body.sessions"))
-        return [], request_id
+        return [], request_id, []
     entradas = cuerpo["sessions"]
     if not isinstance(entradas, list):
         fallos.add(Fallo("WRONG_TYPE", "body.sessions"))
-        return [], request_id
+        return [], request_id, []
     if not entradas:
         fallos.add(Fallo("INVALID_CONFIG", "body.sessions"))
-        return [], request_id
+        return [], request_id, []
 
     sesiones: list[SesionPedida] = []
     items: set[str] = set()
+    por_posicion: list[str | None] = []
     compradores: list[tuple[str, str]] = []
     for i, entrada in enumerate(entradas):
         ruta = f"body.sessions.{i}"
         if not isinstance(entrada, dict):
             fallos.add(Fallo("WRONG_TYPE", ruta))
+            por_posicion.append(None)
             continue
         _campos_no_definidos(entrada, {"itemId", "config"}, ruta, fallos)
         item_id = _texto(entrada, "itemId", ruta, fallos)
+        por_posicion.append(item_id)
         if item_id in items:
             fallos.add(Fallo("INVALID_CONFIG", f"{ruta}.itemId"))
         elif item_id is not None:
@@ -325,7 +332,7 @@ def _validar_cuerpo(
             fallos.add(Fallo("INVALID_CONFIG", ruta))
         if not distintos and sender is not None and primero != sender:
             fallos.add(Fallo("NOT_AUTHORIZED", "envelope.sender"))  # D-102
-    return sesiones, request_id
+    return sesiones, request_id, por_posicion
 
 
 def _validar_config(
