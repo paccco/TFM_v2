@@ -51,6 +51,7 @@ from starlette.types import ASGIApp
 
 from orquestador.acuerdo import avisar_acuerdo
 from orquestador.almacen import leer_task
+from orquestador.caducidad import aplicar_caducidad
 from orquestador.cierre import cerrar
 from orquestador.peticiones import (
     MEDIA_PETICION,
@@ -182,11 +183,22 @@ class Manejador(RequestHandler):
         shortcut: sin límite de sesiones por pasada; acotarlo si una instancia recoge tantas
         que se satura.
         """
-        for session_id, estado in await tomar_pendientes(self._entorno):
-            if estado == "CREATED":
+        for session_id, estado, tomada in await tomar_pendientes(self._entorno):
+            if not tomada:  # `HELD` con el plazo vencido: CU-07 (D-121)
+                self._lanzar(self._caducar(session_id))
+            elif estado == "CREATED":
                 self._lanzar(self._comprobar_una(session_id))
             else:
                 self._lanzar(self._negociar(session_id))
+
+    async def _caducar(self, session_id: str) -> None:
+        """CU-07. Si falla, la sesión queda como estaba para la siguiente pasada (3b, C)."""
+        try:
+            await aplicar_caducidad(self._entorno, session_id)
+        except Exception:
+            logger.exception(
+                "Fallo al aplicar la caducidad de la sesión %s", session_id
+            )
 
     async def _cerrar_resuelta(self, session_id: str) -> None:
         """Paso 8 de CU-06. Si falla, la sesión queda en `CLOSING` para otra instancia (8a)."""

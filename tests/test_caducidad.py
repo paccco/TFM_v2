@@ -365,6 +365,8 @@ def test_ac_06_19_la_caducidad_se_adelanta_y_resolve_holds_da_not_held(
     """Flujo 6a: la caducidad se confirma entre la lectura y la escritura de `RESOLVE_HOLDS`;
     la escritura por versión falla, se relee y la sesión ya no está en `HELD`."""
     ent, request_id, [sid] = test_resolucion.sembrar(dsn, agentes, n=1)
+    with psycopg.connect(dsn) as c:  # D-108: los envíos ya terminaron
+        c.execute("UPDATE sesiones SET instancia = NULL, arrendamiento_hasta = NULL")
     leer = resolucion._sesiones_en_held
     primera = True
 
