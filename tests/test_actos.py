@@ -266,6 +266,7 @@ def test_ruta_de_un_campo_no_definido_sin_caracteres_que_no_se_pueden_guardar() 
             Fallo("UNKNOWN_FIELD", "body.extra"),
         ),
         ({"offer": "x"}, "PROPOSE", 1, Fallo("WRONG_TYPE", "body.offer")),
+        ({"offer": None}, "PROPOSE", 1, Fallo("WRONG_TYPE", "body.offer")),
     ],
 )
 def test_cuerpo_no_valido(cuerpo: Any, tipo: str, turn: int, esperado: Fallo) -> None:
@@ -479,7 +480,7 @@ def test_ac_03_09_accept_con_la_oferta_vigente_descarta_la_oferta(o: Any) -> Non
 @pytest.mark.parametrize(
     "o",
     [
-        oferta(unitPrice=Decimal("13")),  # distinta de la vigente
+        oferta(unitPrice=Decimal("13.00")),  # distinta de la vigente
         oferta(quantity=0),  # D-138: la normalización falla (R-13)
         oferta(unitPrice="12,555 €"),
     ],
