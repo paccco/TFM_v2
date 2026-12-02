@@ -72,6 +72,7 @@ Formato de cada entrada: ID, fecha, decisión, motivo, alternativas descartadas.
 - **Fecha:** 2026-11
 - **Decisión:** Python 3.14, provisional hasta que `feature/setup` confirme que LangGraph y el SDK de A2A resuelven con ella. Si no, 3.13, con aprobación del desarrollador.
 - **Descartado:** 3.15, por recién publicada (riesgo de dependencias sin soporte).
+- **Precisada por D-124.**
 
 ### D-14 · Tests
 - **Fecha:** 2026-11
@@ -409,7 +410,7 @@ Diseño completo en `maquina-estados.md`.
 - **Decisión:** el estado externalizado se guarda en PostgreSQL. El registro de sesión y los registros de solo añadir (actos aceptados, fallos y coerciones) son tablas de la misma base de datos y se escriben en la misma transacción. Arrendamientos e instantes se miden con el reloj del servidor de base de datos. La versión de PostgreSQL y el controlador de Python se fijan en `feature/setup`.
 - **Motivo:** cumple todos los requisitos de `maquina-estados.md` sin piezas extra: transacciones entre tablas, escritura condicional por versión (D-63, D-67), un único reloj (D-65), búsqueda de sesiones con el arrendamiento caducado y consultas para el análisis.
 - **Descartado:** SQLite, porque limita la recuperación a la misma máquina; Redis, por las transacciones entre estructuras y el análisis; Firestore, por la dependencia de un proveedor y la dificultad de los tests.
-- **Precisada por D-107.**
+- **Precisada por D-107 y D-125.**
 
 ## Cierre y validación de actos
 
@@ -564,7 +565,7 @@ Decisiones tomadas al diseñar cómo pide el coordinador del comprador (D-80) qu
   Cada petición, aceptada o rechazada, se añade a un registro nuevo de solo añadir con su tipo, `requestId`, ronda, resultado y códigos de rechazo, en la misma transacción que sus efectos (D-63, D-69). Amplía D-50 con códigos nuevos, cuyos nombres se fijan en `protocolo.md` (propuesta: `INVALID_CONFIG`, `UNKNOWN_REQUEST`, `NOT_HELD`, `NOT_AUTHORIZED`).
 - **Motivo:** la autocorrección es para los actos que genera un SLM en la negociación (D-02); el coordinador construye sus peticiones con código, como el orquestador las suyas (D-71). Rechazar entero mantiene la atomicidad de D-77: si una reserva caduca mientras llega la confirmación, el coordinador recibe el motivo y recalcula con el estado real.
 - **Descartado:** autocorregir las peticiones del comprador; aplicar las partes válidas de una petición.
-- **Ampliada por D-92, D-100 y D-103. Precisada por D-93, D-94, D-98, D-101, D-102, D-111, D-112, D-113 y D-118.**
+- **Ampliada por D-92, D-100 y D-103. Precisada por D-93, D-94, D-98, D-101, D-102, D-111, D-112, D-113, D-118 y D-128.**
 
 ## Configuración de la sesión
 
@@ -582,7 +583,7 @@ Decisiones tomadas al cerrar `configuracion-sesion.md`, que pasa a ser el cuerpo
   En todas las sesiones de un `OPEN_ROUND`, el `partyId` del `BUYER` es el mismo y coincide con el `sender` de la petición; las rondas siguientes de la misma petición mantienen ese comprador (D-89). `sessionId`, `requestId`, número de ronda y duración del arrendamiento no forman parte de la configuración. Amplía D-40; precisa D-11, D-30, D-36 y D-41.
 - **Motivo:** `fixedTerms` se copia sin transformar en `TURN_REQUEST`. «Party» es neutro y resuelve en los nombres de campo el vocabulario de D-75. `agentCardUrl` indica al orquestador dónde comprobar la AgentCard (D-25) y llamar a cada agente, incluido el negociador del comprador.
 - **Descartado:** un registro de partes en el orquestador con alta previa de cada vendedor, porque añade una pieza y un proceso de alta; se puede añadir más adelante.
-- **Precisada por D-99 y D-102.**
+- **Precisada por D-99, D-102 y D-129.**
 
 ### D-91 · Valores por defecto globales y valores efectivos guardados
 - **Fecha:** 2026-11
@@ -647,20 +648,21 @@ Decisiones tomadas al diseñar CU-04.
   `GetTask` del coordinador se responde con la Task guardada. En `feature/setup` se comprueba si `a2a-sdk` ofrece un almacén de Tasks en base de datos que sirva para esto. Precisa D-04, D-88 y D-94.
 - **Motivo:** con la Task en memoria, una caída entre crear las sesiones y completar la Task dejaría la petición sin respuesta, en contra de D-04. Escribirla en la misma transacción que las sesiones mantiene la atomicidad de D-63.
 - **Descartado:** almacén de Tasks en memoria; almacén de Tasks en una pieza aparte de la base de datos.
-- **Precisada por D-110.**
+- **Precisada por D-110 y D-126.**
 
 ### D-98 · `OPEN_ROUND` duplicado
 - **Fecha:** 2026-11
 - **Decisión:** el orquestador detecta un `OPEN_ROUND` duplicado por el par `sender` + `messageId`, comprobado antes de validar la petición. Ante un duplicado devuelve la Task de la petición original en su estado actual, sin crear rondas ni sesiones y sin añadir entradas a ningún registro. El par es único en el registro de peticiones: si dos copias llegan a la vez, la segunda escritura falla y se devuelve la Task de la primera. Si el sobre no permite leer `sender`, no se comprueba el duplicado y la petición se rechaza. Precisa D-88 y D-89.
 - **Motivo:** si el coordinador cae justo después de enviar y reenvía la petición, sin esta regla se abriría una segunda ronda con sesiones duplicadas, que podrían acabar en compras dobles. A2A prevé que el servidor detecte duplicados por `messageId`, como se espera de los agentes (D-66).
 - **Descartado:** no detectar duplicados; detectarlos por el contenido de la petición.
-- **Ampliada por D-109.**
+- **Ampliada por D-109. Precisada por D-128.**
 
 ### D-99 · Comprobación de AgentCards
 - **Fecha:** 2026-11
 - **Decisión:** en `CREATED`, el orquestador obtiene las AgentCards de las dos partes de la sesión en paralelo, con un intento por parte y el `turnTimeoutSeconds` efectivo de la sesión como tiempo máximo. Una parte falla si su AgentCard no se puede obtener (error de transporte, tiempo superado o respuesta no interpretable como AgentCard) o si no declara `urn:tfm:negociacion:v1` con `required = true` (D-25). Si fallan las dos, `failedPartyId` es la primera según el orden de `parties`. Cada sesión se comprueba por separado, aunque una parte aparezca en varias sesiones de la ronda. Precisa D-25, D-90 y D-94.
 - **Motivo:** reutiliza un parámetro que ya existe y es determinista. Convertir `failedPartyId` en una lista cambiaría D-92.
 - **Descartado:** reintentar la obtención; un tiempo máximo propio; guardar en caché las AgentCards entre sesiones.
+- **Precisada por D-129.**
 
 ### D-100 · Ronda nueva con trabajo pendiente: `ROUND_CONFLICT`
 - **Fecha:** 2026-11
@@ -678,7 +680,7 @@ Decisiones tomadas al diseñar CU-04.
 - **Decisión:** `rejections` recoge en una sola pasada todos los fallos de la petición, ordenados por ruta. Las comprobaciones que dependen de un campo con fallo estructural (`MISSING_FIELD`, `WRONG_TYPE`, `UNKNOWN_VALUE`) no se hacen sobre ese campo. Si dos `OPEN_ROUND` de la misma petición compiten, la escritura condicional por versión del registro de petición decide cuál entra (D-63). El que pierde relee y vuelve a evaluar la petición, incluidos el número de ronda y `ROUND_CONFLICT`. Precisa D-89.
 - **Motivo:** el coordinador corrige todos los fallos de una vez, como el agente con `retryReason` (D-48). La versión ya resuelve la concurrencia en el resto del estado.
 - **Descartado:** parar en el primer fallo.
-- **Precisada por D-117.**
+- **Precisada por D-117 y D-134.**
 
 ### D-102 · `sender` distinto del comprador en `OPEN_ROUND`
 - **Fecha:** 2026-11
@@ -690,7 +692,7 @@ Decisiones tomadas al diseñar CU-04.
   Precisa D-89 y D-90; obliga a revisar «Restricciones en `OPEN_ROUND`» de `configuracion-sesion.md` y la tabla «Peticiones no válidas» de `protocolo.md`.
 - **Motivo:** tal como estaban los documentos, `NOT_AUTHORIZED` no tenía ningún caso propio en `OPEN_ROUND` y los otros dos códigos se solapaban con él.
 - **Descartado:** tratar la coincidencia del `BUYER` con el `sender` como `INVALID_CONFIG`.
-- **Precisada por D-113.**
+- **Precisada por D-113 y D-128.**
 
 ### D-103 · Message sin forma de petición: `INVALID_MESSAGE`
 - **Fecha:** 2026-11
@@ -800,12 +802,14 @@ Decisiones tomadas al diseñar CU-06.
   Si un `sessionId` está en las dos listas y además repetido en alguna, se marcan todas sus apariciones, con un solo fallo por ruta, sin añadir los de D-114. Como en `message` y `task`, la ruta puede ser solo la zona. Precisa D-92 y D-114; obliga a revisar la tabla «Peticiones no válidas» de `protocolo.md`.
 - **Motivo:** con las dos listas vacías el fallo es la combinación, no una lista concreta, así que lleva una sola entrada. Con una sesión en las dos listas, ninguna aparición es la correcta: marcar solo una daría a entender que la otra está bien, y el coordinador podría confirmar por error una compra que quería liberar.
 - **Descartado:** dos fallos, en `body.confirm` y `body.release`, para las listas vacías; marcar solo la aparición posterior por ruta, siguiendo D-114.
+- **Precisada por D-135.**
 
 ### D-117 · Sin comprobación de sesiones si el `requestId` falla
 - **Fecha:** 2026-11
 - **Decisión:** en `RESOLVE_HOLDS`, si `requestId` tiene cualquier fallo, sea estructural (`MISSING_FIELD`, `WRONG_TYPE`) o `UNKNOWN_REQUEST`, no se comprueba la pertenencia ni el estado de las sesiones, así que no se añade ningún `NOT_HELD`. Las comprobaciones de `INVALID_REQUEST` (D-114, D-116) sí se hacen, porque no dependen de la petición. Precisa D-101.
 - **Motivo:** la pertenencia de una sesión depende de la petición. Con un `requestId` que no se reconoce, todas las sesiones darían `NOT_HELD` como consecuencia de un único error, y el coordinador tiene que arreglar primero el `requestId`. Extiende a `UNKNOWN_REQUEST` el criterio de D-101 para los fallos estructurales.
 - **Descartado:** comprobar las sesiones igualmente para recoger en una sola pasada también los fallos derivados.
+- **Precisada por D-134.**
 
 ### D-118 · Ronda de `RESOLVE_HOLDS` en el registro de peticiones
 - **Fecha:** 2026-11
@@ -852,3 +856,99 @@ Decisiones tomadas al diseñar CU-07.
 - **Decisión:** tras confirmar la transacción de D-121, la misma instancia continúa con el envío de `SESSION_CLOSE` (CU-02) sin soltar el arrendamiento. Si cae antes de terminar, otra instancia retoma la sesión en `CLOSING` cuando el arrendamiento caduca, mediante la búsqueda de D-119. Precisa D-86; es el equivalente de D-115 para la caducidad.
 - **Motivo:** la instancia ya tiene el arrendamiento y la sesión, así que las partes reciben el cierre enseguida. Soltar el arrendamiento para acelerar la recuperación tras una caída abriría un hueco en el que otra instancia podría tomar la sesión mientras esta todavía envía. El resultado ya está guardado, así que el retraso de una recuperación no lo altera.
 - **Descartado:** liberar el arrendamiento tras la transición, como en D-96; dejar el cierre solo a la búsqueda periódica.
+
+## Reglas de autocorrección
+
+### D-123 · `autocorreccion.md` como fuente única, con prefijo `R-xx`
+- **Fecha:** 2026-11
+- **Decisión:** las reglas de autocorrección viven solo en `autocorreccion.md`, con identificador `R-xx`. `AC-cc-nn` significa siempre criterio de aceptación de una tarjeta. `protocolo.md` y las tarjetas citan las reglas por su `R-xx`; los criterios conservan su ejemplo concreto y añaden `(R-xx)`. Toda `R-xx` está cubierta por algún `AC-cc-nn`. En el registro de coerciones, la «decisión aplicada» es el `R-xx` de la regla; `code` se mantiene como vocabulario común (D-50). Las decisiones D-xx no se modifican y `autocorreccion.md` las cita.
+- **Motivo:** las reglas estaban repartidas entre `protocolo.md` y las tarjetas, y `AC-xx` tenía dos sentidos. Citar la regla en la coerción deja en la traza qué se aplicó y por qué.
+- **Descartado:** un campo nuevo en el registro de coerciones, porque «decisión aplicada» ya existe; sustituir los ejemplos de los criterios por la referencia, porque el test dejaría de salir del criterio.
+
+### D-124 · Python 3.14 confirmada
+- **Fecha:** 2026-11
+- **Decisión:** el proyecto usa Python 3.14. `a2a-sdk` 1.3.0, que implementa A2A 1.0 (`PROTOCOL_VERSION_CURRENT = '1.0'`), y LangGraph 1.2.20 resuelven con ella. Cierra la provisionalidad de D-13.
+- **Motivo:** comprobado en `feature/setup` con `uv add` y, para LangGraph, con `uv lock` en un proyecto temporal.
+
+### D-125 · PostgreSQL 18.6 y psycopg
+- **Fecha:** 2026-11
+- **Decisión:** PostgreSQL 18.6, en contenedor para desarrollo y tests, y `psycopg` como controlador. Precisa D-69.
+- **Motivo:** en la prueba real, `psycopg` y `asyncpg` cumplen lo mismo y la diferencia es de 0,07 ms por transacción. `psycopg` da `rowcount` como entero, más legible en la escritura condicional de D-63.
+- **Descartado:** `asyncpg`, porque devuelve el resultado como texto; PostgreSQL 17, por ser anterior.
+
+### D-126 · Tabla y TaskStore propios para las Tasks
+- **Fecha:** 2026-11
+- **Decisión:** el orquestador guarda las Tasks de las peticiones del comprador en una tabla propia, dentro de su transacción, con una implementación propia de la interfaz `TaskStore` de `a2a-sdk`. Queda por comprobar cómo llama el manejador del SDK a `save` al implementar D-87. Precisa D-97.
+- **Motivo:** D-97 exige la misma transacción que las sesiones, y `save` abre y confirma su propia sesión en los dos almacenes de `a2a-sdk` 1.3.0.
+- **Descartado:** `DatabaseTaskStore` y `VersionedDatabaseTaskStore`, por ese motivo.
+- **Precisada por D-127.**
+
+## Servidor A2A del orquestador
+
+Decisiones tomadas al implementar D-87 en `feature/abrir-ronda`.
+
+### D-127 · `RequestHandler` propio para las peticiones del comprador
+- **Fecha:** 2026-11
+- **Decisión:** el orquestador implementa la interfaz `RequestHandler` de `a2a-sdk` y usa sus rutas JSON-RPC y de AgentCard. `on_message_send` valida y escribe la Task en su transacción; `on_get_task` lee la tabla; los demás métodos responden `UnsupportedOperationError`. No usa `TaskStore` ni `AgentExecutor`. Precisa D-126 y cierra su comprobación pendiente.
+- **Motivo:** en `a2a-sdk` 1.3.0, `DefaultRequestHandler` llama a `save` desde otra tarea de asyncio y después de que el ejecutor emita el evento, sin pasarle ninguna transacción, y una Task completada por otra instancia no pasa por él. Así no se cumple D-97.
+- **Descartado:** un `TaskStore` que reciba la conexión en `context.state`, porque depende de detalles internos del SDK y no resuelve la Task completada por otra instancia.
+
+### D-128 · Autenticación bearer del coordinador
+- **Fecha:** 2026-11
+- **Decisión:** todo acceso al orquestador salvo su AgentCard exige `Authorization: Bearer <token>`. Cada token corresponde a un `partyId` y se configura en el despliegue. La AgentCard lo declara como esquema HTTP bearer. Sin credencial válida, el orquestador responde 401 con `WWW-Authenticate`, sin Task ni entrada en el registro de peticiones, como excepción a D-89 y D-103. Además:
+  - Un `sender` distinto de la identidad autenticada se rechaza con `NOT_AUTHORIZED` en `envelope.sender` en `OPEN_ROUND`, y con `UNKNOWN_REQUEST` en `body.requestId` en `RESOLVE_HOLDS` (D-113). Hay un solo fallo por ruta.
+  - El duplicado (D-98, D-109) solo se busca si `sender` es la identidad autenticada. La entrada del registro de peticiones guarda la identidad, y el par `sender` + `messageId` solo es único entre las entradas cuyo `sender` es su identidad.
+  - Cada Task guarda su identidad. `GetTask` de otra identidad responde `TaskNotFoundError`, sin distinguirla de una Task inexistente.
+
+  Precisa D-89, D-98 y D-102. Cierra la pregunta de `maquina-estados.md`, sección 6.
+- **Motivo:** A2A 1.0 exige autenticar cada petición, y la identidad no viaja en el mensaje: comparar el `sender` solo comparaba un valor declarado. Sin la regla de unicidad, un comprador podría bloquear los `messageId` de otro enviándolos con su `sender`.
+- **Descartado:** OAuth2 u OpenID Connect y TLS mutuo, por la infraestructura que añaden. Esta decisión no cubre TLS, caducidad de tokens ni rotación sin reinicio.
+
+### D-129 · Orígenes permitidos para `agentCardUrl`
+- **Fecha:** 2026-11
+- **Decisión:** el origen (esquema, host y puerto) de cada `agentCardUrl` debe estar en una lista fijada en el despliegue. Si no lo está, la ronda se rechaza con `INVALID_CONFIG` en `body.sessions.<i>.config.parties.<j>.agentCardUrl` y no se hace ninguna petición de red. Una redirección no se sigue: cuenta como AgentCard que no se puede obtener (D-99). Precisa D-90 y D-99.
+- **Motivo:** el orquestador hace un GET a una dirección que recibe del cliente. Sin límite, se le podría usar para sondear servicios internos.
+- **Descartado:** dejar la sesión en `NOT_STARTED` para un origen no permitido, porque un error de configuración parecería un fallo del agente; bloquear redes privadas, porque es vulnerable a DNS rebinding y obliga a una excepción en desarrollo local. No es el registro de partes que descarta D-90: no da de alta partes, solo orígenes.
+- **Precisada por D-131.**
+
+## Cliente A2A del orquestador
+
+Decisiones tomadas al implementar CU-01 y CU-03 en `feature/turnos`.
+
+### D-130 · Cliente JSON-RPC propio hacia los agentes
+- **Fecha:** 2026-11
+- **Decisión:** el orquestador llama a los agentes con `httpx` y JSON-RPC propio, y lee las respuestas con los números sin pasar por coma flotante.
+- **Motivo:** los tipos protobuf de `a2a-sdk` 1.3.0 no distinguen 10 de 10.0 ni conservan todos los decimales, y eso incumple R-11 y D-37.
+- **Descartado:** el cliente de `a2a-sdk`, porque obligaría a cambiar R-11 y D-37.
+- **Precisada por D-132.**
+
+### D-131 · URL de servicio de los agentes
+- **Fecha:** 2026-11
+- **Decisión:** al comprobar la AgentCard, una parte también falla si no ofrece una interfaz JSON-RPC o si el origen de su URL no está en la lista de D-129. La sesión queda en `NOT_STARTED`. La URL válida se guarda en el registro de sesión y no se vuelve a pedir la tarjeta. Precisa D-99 y D-129.
+- **Motivo:** esa es la dirección que se llama de verdad. Sin límite, un agente podría dirigir al orquestador a un servicio interno. Guardarla permite retomar la sesión desde otra instancia.
+- **Descartado:** releer la tarjeta antes de cada envío; no comprobar el origen.
+
+### D-132 · Enteros con parte decimal nula
+- **Fecha:** 2026-11
+- **Decisión:** en los campos enteros de un acto (`turn`, `quantity`, `deliveryDays`, `paymentDays`), un número JSON con parte decimal nula es un entero: 10.0 vale 10, en los dos modos y sin coerción. El orquestador lo guarda y lo reenvía como entero. Una cadena numérica sigue siendo `WRONG_TYPE` (R-02, R-11, R-12). Precisa D-130 y R-11.
+- **Motivo:** `a2a-sdk` guarda los datos como números protobuf de coma flotante y envía 10 como 10.0. Si no, ningún agente hecho con el SDK pasaría el modo estricto.
+- **Descartado:** volver al cliente del SDK, porque pierde el decimal exacto del precio (D-37); exigir a los agentes que no usen los tipos del SDK.
+- **Precisada por D-133.**
+
+### D-133 · Enteros demasiado grandes
+- **Fecha:** 2026-11
+- **Decisión:** en los campos enteros de un acto (`turn`, `quantity`, `deliveryDays`, `paymentDays`), un número con 4300 cifras enteras o más es `OUT_OF_RANGE`, no corregible, en los dos modos. No se convierte a entero. Precisa D-132, R-02 y R-13.
+- **Motivo:** convertir un número como 1E+999999999 agota la memoria del orquestador, y Python no escribe en JSON enteros de más de 4300 cifras. Es el mismo límite con el que la lectura de JSON ya rechaza un entero literal así de largo.
+- **Descartado:** `WRONG_TYPE`, porque el valor sí es un número entero; no poner límite.
+
+### D-134 · Sin comprobaciones del comprador si el `sender` falla
+- **Fecha:** 2026-12
+- **Decisión:** en `OPEN_ROUND` y `RESOLVE_HOLDS`, si `sender` falta o tiene tipo incorrecto, se marca solo ese fallo del sobre. No se añade `UNKNOWN_REQUEST` ni `NOT_AUTHORIZED`, y no se comprueban las sesiones de la petición, así que no hay `NOT_HELD` ni `ROUND_CONFLICT`. Las comprobaciones que no dependen del comprador (los demás fallos estructurales, `INVALID_CONFIG` e `INVALID_REQUEST`) sí se hacen. Precisa D-101 y D-117.
+- **Motivo:** un `requestId` solo se reconoce junto con su comprador (D-113). Sin `sender`, cualquier petición con `requestId` daría `UNKNOWN_REQUEST`, y después fallos de sesión que se derivan de un único error. Es el criterio de D-101 y D-117 aplicado al `sender`.
+- **Descartado:** comparar igualmente con el comprador y devolver también `UNKNOWN_REQUEST`.
+
+### D-135 · `INVALID_REQUEST` gana sobre `NOT_HELD`
+- **Fecha:** 2026-12
+- **Decisión:** en `RESOLVE_HOLDS`, una aparición de `body.confirm.<i>` o `body.release.<i>` marcada con `INVALID_REQUEST` (D-114, D-116) no lleva además `NOT_HELD`, aunque su sesión no pertenezca a la petición, no esté en `HELD` o tenga `heldUntil` vencido. Cada ruta lleva un solo fallo en `rejections`. Las apariciones sin `INVALID_REQUEST`, como la primera de un `sessionId` repetido en una sola lista, se comprueban como siempre. Precisa D-116.
+- **Motivo:** el coordinador tiene que quitar primero la aparición sobrante o contradictoria. Un segundo código en la misma ruta no le dice nada útil y rompe la regla de un fallo por ruta de D-116.
+- **Descartado:** dos fallos en la misma ruta; que `NOT_HELD` gane sobre `INVALID_REQUEST`.

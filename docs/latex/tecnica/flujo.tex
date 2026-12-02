@@ -1,0 +1,116 @@
+\chapter{Flujo de una sesión}
+
+Este capítulo sigue una sesión desde que sale de \texttt{CREATED} hasta que deja de negociar. Lo implementa \texttt{turnos.py}, con el cliente de \texttt{cliente\_agentes.py}.
+
+\section{Arranque}
+
+Tras comprobar las AgentCards de una ronda, el manejador lanza la negociación de cada sesión en una tarea de fondo (CU-04). Cada sesión empieza en cuanto termina su propia comprobación, sin esperar a las demás, y un fallo al comprobar una no detiene al resto. La respuesta a \texttt{OPEN\_ROUND} no espera a la negociación (D-94). Una sesión en \texttt{NOT\_STARTED} no negocia.
+
+\section{Un turno}
+
+\begin{verbatim}
+Orquestador                PostgreSQL                 Agente
+    | toma la sesión            |                         |
+    |-------------------------->| arrendamiento, instante |
+    | SendMessage(TURN_REQUEST) |                         |
+    |---------------------------------------------------->|
+    |<----------------------------------------------------| Task
+    | taskId, contextId, inicio |                         |
+    |-------------------------->| AWAITING_TASK           |
+    | cada pollIntervalSeconds: |                         |
+    |-------------------------->| renueva, tiempo restante|
+    | GetTask                   |                         |
+    |---------------------------------------------------->|
+    |<----------------------------------------------------| Task
+    | valida el acto (memoria)  |                         |
+    | transición                |                         |
+    |-------------------------->| acto o fallos + estado  |
+\end{verbatim}
+
+\begin{enumerate}
+  \item \textbf{Tomar la sesión.} Una escritura condicionada a la instancia y a \texttt{NEGOTIATING} renueva el arrendamiento y devuelve el instante de inicio del intento.
+  \item \textbf{Enviar.} \texttt{SendMessage} a la parte con turno, con \texttt{returnImmediately = true} (D-58). La parte que abre tiene los turnos impares (D-33). El tiempo del turno cuenta desde aquí (D-52).
+  \item \textbf{Guardar la Task.} Su \texttt{taskId}, el instante de inicio y, si la parte aún no lo tenía, su \texttt{contextId}. Se guardan antes de sondear, para que otra instancia pueda seguir la misma Task.
+  \item \textbf{Sondear.} Cada \texttt{pollIntervalSeconds} se renueva el arrendamiento y se consulta la Task con \texttt{GetTask} (D-59, D-65). El tiempo restante se mide con el reloj de PostgreSQL. Si la Task ya llegó en estado final, no se sondea.
+  \item \textbf{Validar} el acto de la Task completada: Artifact, sobre, encaje y cuerpo (pasos 6 a 9 de CU-01 y CU-03).
+  \item \textbf{Escribir la transición} (capítulo «Máquina de estados»). Si la sesión sigue en \texttt{READY}, empieza el turno siguiente.
+\end{enumerate}
+
+\section{Fallos de un intento}
+
+\begin{tabular}{p{6.5cm}p{4.5cm}l}
+  \textbf{Situación} & \textbf{Fallo} & \textbf{\texttt{CancelTask}} \\
+  Sin respuesta de \texttt{SendMessage} a tiempo & \texttt{TURN\_TIMEOUT}, sin \texttt{taskId} & No \\
+  Error de red o de HTTP en \texttt{SendMessage} & \texttt{AGENT\_UNREACHABLE} & No \\
+  Error A2A en \texttt{SendMessage} & \texttt{AGENT\_ERROR} (D-71) & No \\
+  Respuesta con un Message & \texttt{MISSING\_ACT} (D-62) & No \\
+  Tiempo agotado durante el sondeo & \texttt{TURN\_TIMEOUT} & Sí \\
+  \texttt{TaskNotFoundError} en \texttt{GetTask} & \texttt{MISSING\_ACT} (D-68) & No \\
+  Task en \texttt{FAILED}, \texttt{REJECTED} o \texttt{CANCELED} & \texttt{TASK\_FAILED}, \texttt{TASK\_REJECTED} o \texttt{TASK\_CANCELED} & No \\
+  Task en \texttt{INPUT\_REQUIRED}, \texttt{AUTH\_REQUIRED} u otro estado & \texttt{TASK\_INTERRUPTED} (D-60) & Sí \\
+  Acto no válido & Los fallos de la validación, en orden (D-61) & No \\
+\end{tabular}
+
+Todos llevan \texttt{field = task}, salvo los del acto, que señalan su campo. Un error de red en \texttt{GetTask} no hace fallar el intento: se sigue sondeando hasta agotar el tiempo. \texttt{CancelTask} se envía sin esperar respuesta.
+
+Un error A2A en \texttt{GetTask} distinto de \texttt{TaskNotFoundError} no está en la especificación. Mientras no se decida, se trata como un error de red.
+
+Un agente hecho con \texttt{a2a-sdk} que publica la Task sin estado la deja en \texttt{TASK\_STATE\_UNSPECIFIED}. Cuenta como estado desconocido: \texttt{TASK\_INTERRUPTED}. El agente debe publicarla en \texttt{TASK\_STATE\_SUBMITTED}.
+
+\section{Acuerdo provisional}
+
+Si la negociación deja la sesión en \texttt{HELD}, la misma tarea avisa a las partes con el arrendamiento que ya tiene (CU-05):
+
+\begin{enumerate}
+  \item Renueva el arrendamiento y comprueba que \texttt{heldUntil} no ha vencido; lee la oferta acordada, el \texttt{turn}, los \texttt{contextId} y qué envíos siguen pendientes (AC-05-13).
+  \item Lanza a la vez un \texttt{SendMessage} con \texttt{AGREEMENT\_HELD} a cada parte pendiente, con un solo intento (D-85).
+  \item Según llega cada respuesta, escribe la marca y su entrada en el registro de envíos de control, como en el cierre.
+  \item La escritura que marca el último envío pendiente libera el arrendamiento (D-108). La sesión sigue en \texttt{HELD}.
+\end{enumerate}
+
+\section{Cierre}
+
+Si la negociación deja la sesión en \texttt{CLOSING}, la misma tarea la cierra con el arrendamiento que ya tiene (CU-02):
+
+\begin{enumerate}
+  \item Renueva el arrendamiento y lee el resultado, el \texttt{turn}, los \texttt{contextId} y qué envíos siguen pendientes (AC-02-14).
+  \item Lanza a la vez un \texttt{SendMessage} con \texttt{SESSION\_CLOSE} a cada parte pendiente, con un solo intento (D-64).
+  \item Según llega cada respuesta, escribe en una transacción la marca de esa parte y su entrada en el registro de envíos de control. El instante de la entrada es el de esa escritura, así que la latencia de un agente no se mezcla con la del otro (D-69). Las dos escrituras se hacen una tras otra (D-63).
+  \item La escritura que marca el último envío pendiente pasa la sesión a \texttt{CLOSED}.
+\end{enumerate}
+
+Un envío que falla, o un fallo al escribir su marca, no corta el otro. Si otra instancia ha escrito antes, la escritura no afecta a ninguna fila y la instancia descarta el resto de su trabajo (AC-02-13).
+
+\section{Recorrido completo}
+
+Con los agentes de ejemplo de \texttt{agentes} (manual, capítulo «Lanzar una negociación»), una sesión recorre este camino. Es el que comprueba la prueba de extremo a extremo (capítulo «Pruebas»).
+
+\begin{verbatim}
+Coordinador    Orquestador           Comprador  Vendedor
+ | OPEN_ROUND    |                     |          |
+ |-------------->| AgentCards (CU-04)  |          |
+ |<--------------| Task COMPLETED      |          |
+ |               | TURN_REQUEST, 1     |          |
+ |               |-------------------->| PROPOSE  |
+ |               | TURN_REQUEST, 2     |          |
+ |               |------------------------------->| COUNTER-
+ |               | TURN_REQUEST, 3     |          | OFFER
+ |               |-------------------->| ACCEPT   |
+ |               | HELD: AGREEMENT_HELD|          |
+ |               |-------------------->|--------->|
+ | RESOLVE_HOLDS |                     |          |
+ |-------------->| CLOSING (CU-06)     |          |
+ |<--------------| Task COMPLETED      |          |
+ |               | SESSION_CLOSE       |          |
+ |               |-------------------->|--------->|
+ |               | CLOSED              |          |
+\end{verbatim}
+
+El coordinador y el negociador del comprador viven en el mismo proceso (D-80). El negociador recibe \texttt{AGREEMENT\_HELD} y avisa al coordinador, que confirma con \texttt{RESOLVE\_HOLDS} como cliente A2A del orquestador (D-87). La confirmación la aplica el manejador de la petición y el cierre lo lanza la misma instancia (CU-06, D-115).
+
+\section{Pendiente}
+
+\begin{itemize}
+  \item Retomar una sesión de una instancia caída (\texttt{feature/recuperacion}). Lo que se guarda ya lo permite: en \texttt{READY} se reenvía el mismo \texttt{messageId}; en \texttt{AWAITING\_TASK} se sigue sondeando la misma Task con el tiempo que le queda, y en \texttt{HELD} y \texttt{CLOSING} solo se envía a las partes que siguen pendientes.
+  \item Sacar la sesión de \texttt{HELD} por caducidad del plazo (\texttt{feature/caducidad-plazo}).
+\end{itemize}
