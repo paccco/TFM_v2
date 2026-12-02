@@ -7,7 +7,14 @@ Tasks en la transacción de las sesiones (D-97, D-127). Delante va la autenticac
 import asyncio
 import hmac
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+)
+from contextlib import asynccontextmanager
 from typing import Any
 
 from a2a.server.context import ServerCallContext
@@ -55,7 +62,7 @@ from orquestador.peticiones import (
     origen,
     validar_peticion,
 )
-from orquestador.recuperacion import PERIODO_BUSQUEDA, tomar_pendientes  # noqa: F401
+from orquestador.recuperacion import PERIODO_BUSQUEDA, tomar_pendientes
 from orquestador.resolucion import cerrar_resuelta, resolver
 from orquestador.rondas import (
     Entorno,
@@ -155,8 +162,31 @@ class Manejador(RequestHandler):
         except Exception:
             logger.exception("Fallo al negociar o cerrar la sesión %s", session_id)
 
+    async def recuperar(self) -> None:
+        """D-119, D-120: una pasada al arrancar y después una cada `PERIODO_BUSQUEDA`. Si una
+        pasada falla, se registra y la búsqueda sigue."""
+        while True:
+            try:
+                await self.pasada()
+            except Exception:
+                logger.exception(
+                    "Fallo en la búsqueda de sesiones con trabajo pendiente"
+                )
+            await asyncio.sleep(PERIODO_BUSQUEDA)
+
     async def pasada(self) -> None:
-        """Una pasada de la búsqueda de D-119."""
+        """Una pasada de la búsqueda de D-119. Cada sesión tomada sigue el camino de siempre
+        (`maquina-estados.md` §3): `CREATED` repite la comprobación de AgentCards; las demás
+        siguen negociando, avisando o cerrando según su estado.
+
+        shortcut: sin límite de sesiones por pasada; acotarlo si una instancia recoge tantas
+        que se satura.
+        """
+        for session_id, estado in await tomar_pendientes(self._entorno):
+            if estado == "CREATED":
+                self._lanzar(self._comprobar_una(session_id))
+            else:
+                self._lanzar(self._negociar(session_id))
 
     async def _cerrar_resuelta(self, session_id: str) -> None:
         """Paso 8 de CU-06. Si falla, la sesión queda en `CLOSING` para otra instancia (8a)."""
@@ -292,13 +322,23 @@ def crear_tarjeta(url_publica: str) -> AgentCard:
 
 
 def crear_app(entorno: Entorno, tokens: dict[str, str], url_publica: str) -> Starlette:
-    """Aplicación ASGI. `tokens` relaciona cada token con su `partyId` (D-128)."""
+    """Aplicación ASGI. `tokens` relaciona cada token con su `partyId` (D-128). Mientras
+    sirve, busca sesiones con trabajo pendiente (D-119)."""
+    manejador = Manejador(entorno)
+
+    @asynccontextmanager
+    async def ciclo(app: Starlette) -> AsyncIterator[None]:
+        busqueda = asyncio.create_task(manejador.recuperar())
+        yield
+        busqueda.cancel()
+
     return Starlette(
         routes=[
             *create_agent_card_routes(crear_tarjeta(url_publica)),
-            *create_jsonrpc_routes(Manejador(entorno), rpc_url="/"),
+            *create_jsonrpc_routes(manejador, rpc_url="/"),
         ],
         middleware=[Middleware(Autenticacion, tokens=tokens)],
+        lifespan=ciclo,
     )
 
 

@@ -236,7 +236,7 @@ def test_ac_01_25_y_ac_03_19_awaiting_task_sondea_el_mismo_task_id_con_el_tiempo
 ) -> None:
     guion = {1: [TRABAJANDO]} if turno == 1 else {1: ANTES[2], 2: [TRABAJANDO]}
     ent, sid, agente = preparar(
-        dsn, agentes, guion, turnTimeoutSeconds=3, pollIntervalSeconds=1
+        dsn, agentes, guion, turnTimeoutSeconds=5, pollIntervalSeconds=1
     )
     inicio = time.monotonic()
     cortar(ent, sid, 2)
@@ -252,9 +252,9 @@ def test_ac_01_25_y_ac_03_19_awaiting_task_sondea_el_mismo_task_id_con_el_tiempo
     assert sondeos and {ll.peticion["params"]["id"] for ll in sondeos} == {task_id}
     # La primera llamada de B tras caer es un sondeo, no un `SendMessage` nuevo.
     assert tras_caer[0].metodo == "GetTask"
-    # El tiempo cuenta desde el inicio del intento de A, no desde que B la toma: con 3 s de
-    # plazo, A cae a los 2 s y B agota el turno ~1 s después (no a los 2 + 3 s).
-    assert time.monotonic() - inicio < 4.5
+    # El tiempo cuenta desde el inicio del intento de A, no desde que B la toma: con 5 s de
+    # plazo, A cae a los 2 s y B agota el turno a los ~5 s del inicio (no a los 2 + 5 s).
+    assert time.monotonic() - inicio < 6.5
     assert filas(dsn, "SELECT task_id, code FROM fallos") == [(task_id, "TURN_TIMEOUT")]
 
 
