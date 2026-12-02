@@ -129,7 +129,9 @@ class Agente:
         if metodo == "SendMessage":
             m = peticion["params"]["message"]
             self._turno = m["metadata"][URI_EXTENSION]["turn"]
-            self._intento = m["parts"][0]["data"]["attempt"]
+            self._intento = m["parts"][0]["data"].get(
+                "attempt", 1
+            )  # solo en TURN_REQUEST
             self._sondeo = 0
         else:
             self._sondeo += 1
@@ -569,7 +571,8 @@ CATALOGO = {
     "ACT_BODY_MISMATCH",
     "ACT_NOT_ALLOWED",
 }
-RUTA_DE_FALLO = re.compile(r"task|(envelope|body)\..+")
+# AC-01-19: `body.*` incluye `body` a secas (R-16, ACT_BODY_MISMATCH del cuerpo entero).
+RUTA_DE_FALLO = re.compile(r"task|envelope\..+|body(\..+)?")
 
 
 def intentos(turno: int, *pasos: list[Any]) -> dict[Any, list[Any]]:
