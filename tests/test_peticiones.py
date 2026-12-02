@@ -129,7 +129,6 @@ def test_ac_04_02_valores_efectivos_con_los_por_defecto() -> None:
         ),
         # Límites de v0.1.0 (roadmap).
         ({"validationMode": "TOLERANT"}, "validationMode"),
-        ({"maxRetries": 1}, "maxRetries"),
     ],
 )
 def test_ac_04_12_restriccion_incumplida(cambios: dict[str, Any], campo: str) -> None:
@@ -138,13 +137,17 @@ def test_ac_04_12_restriccion_incumplida(cambios: dict[str, Any], campo: str) ->
     ]
 
 
-def test_limite_maxretries_ausente_vale_2_y_se_rechaza() -> None:
-    """Límite de v0.1.0, D-91: si falta, su valor efectivo es 2."""
-    c = config()
-    del c["maxRetries"]
-    assert fallos_de(cuerpo(c)) == [
-        ("INVALID_CONFIG", "body.sessions.0.config.maxRetries")
-    ]
+@pytest.mark.parametrize(("valor", "efectivo"), [(1, 1), (None, 2)])
+def test_d_51_maxretries_mayor_que_0_se_acepta(
+    valor: int | None, efectivo: int
+) -> None:
+    """D-51, D-91: `maxRetries ≥ 0`; si falta, su valor efectivo es 2."""
+    c = config(maxRetries=valor)
+    if valor is None:
+        del c["maxRetries"]
+    v = validar(mensaje(cuerpo(c)))
+    assert v.fallos == []
+    assert v.sesiones[0].config["maxRetries"] == efectivo
 
 
 @pytest.mark.parametrize(
