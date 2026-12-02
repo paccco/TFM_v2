@@ -680,7 +680,7 @@ Decisiones tomadas al diseñar CU-04.
 - **Decisión:** `rejections` recoge en una sola pasada todos los fallos de la petición, ordenados por ruta. Las comprobaciones que dependen de un campo con fallo estructural (`MISSING_FIELD`, `WRONG_TYPE`, `UNKNOWN_VALUE`) no se hacen sobre ese campo. Si dos `OPEN_ROUND` de la misma petición compiten, la escritura condicional por versión del registro de petición decide cuál entra (D-63). El que pierde relee y vuelve a evaluar la petición, incluidos el número de ronda y `ROUND_CONFLICT`. Precisa D-89.
 - **Motivo:** el coordinador corrige todos los fallos de una vez, como el agente con `retryReason` (D-48). La versión ya resuelve la concurrencia en el resto del estado.
 - **Descartado:** parar en el primer fallo.
-- **Precisada por D-117.**
+- **Precisada por D-117 y D-134.**
 
 ### D-102 · `sender` distinto del comprador en `OPEN_ROUND`
 - **Fecha:** 2026-11
@@ -802,12 +802,14 @@ Decisiones tomadas al diseñar CU-06.
   Si un `sessionId` está en las dos listas y además repetido en alguna, se marcan todas sus apariciones, con un solo fallo por ruta, sin añadir los de D-114. Como en `message` y `task`, la ruta puede ser solo la zona. Precisa D-92 y D-114; obliga a revisar la tabla «Peticiones no válidas» de `protocolo.md`.
 - **Motivo:** con las dos listas vacías el fallo es la combinación, no una lista concreta, así que lleva una sola entrada. Con una sesión en las dos listas, ninguna aparición es la correcta: marcar solo una daría a entender que la otra está bien, y el coordinador podría confirmar por error una compra que quería liberar.
 - **Descartado:** dos fallos, en `body.confirm` y `body.release`, para las listas vacías; marcar solo la aparición posterior por ruta, siguiendo D-114.
+- **Precisada por D-135.**
 
 ### D-117 · Sin comprobación de sesiones si el `requestId` falla
 - **Fecha:** 2026-11
 - **Decisión:** en `RESOLVE_HOLDS`, si `requestId` tiene cualquier fallo, sea estructural (`MISSING_FIELD`, `WRONG_TYPE`) o `UNKNOWN_REQUEST`, no se comprueba la pertenencia ni el estado de las sesiones, así que no se añade ningún `NOT_HELD`. Las comprobaciones de `INVALID_REQUEST` (D-114, D-116) sí se hacen, porque no dependen de la petición. Precisa D-101.
 - **Motivo:** la pertenencia de una sesión depende de la petición. Con un `requestId` que no se reconoce, todas las sesiones darían `NOT_HELD` como consecuencia de un único error, y el coordinador tiene que arreglar primero el `requestId`. Extiende a `UNKNOWN_REQUEST` el criterio de D-101 para los fallos estructurales.
 - **Descartado:** comprobar las sesiones igualmente para recoger en una sola pasada también los fallos derivados.
+- **Precisada por D-134.**
 
 ### D-118 · Ronda de `RESOLVE_HOLDS` en el registro de peticiones
 - **Fecha:** 2026-11
@@ -938,3 +940,15 @@ Decisiones tomadas al implementar CU-01 y CU-03 en `feature/turnos`.
 - **Decisión:** en los campos enteros de un acto (`turn`, `quantity`, `deliveryDays`, `paymentDays`), un número con 4300 cifras enteras o más es `OUT_OF_RANGE`, no corregible, en los dos modos. No se convierte a entero. Precisa D-132, R-02 y R-13.
 - **Motivo:** convertir un número como 1E+999999999 agota la memoria del orquestador, y Python no escribe en JSON enteros de más de 4300 cifras. Es el mismo límite con el que la lectura de JSON ya rechaza un entero literal así de largo.
 - **Descartado:** `WRONG_TYPE`, porque el valor sí es un número entero; no poner límite.
+
+### D-134 · Sin comprobaciones del comprador si el `sender` falla
+- **Fecha:** 2026-12
+- **Decisión:** en `OPEN_ROUND` y `RESOLVE_HOLDS`, si `sender` falta o tiene tipo incorrecto, se marca solo ese fallo del sobre. No se añade `UNKNOWN_REQUEST` ni `NOT_AUTHORIZED`, y no se comprueban las sesiones de la petición, así que no hay `NOT_HELD` ni `ROUND_CONFLICT`. Las comprobaciones que no dependen del comprador (los demás fallos estructurales, `INVALID_CONFIG` e `INVALID_REQUEST`) sí se hacen. Precisa D-101 y D-117.
+- **Motivo:** un `requestId` solo se reconoce junto con su comprador (D-113). Sin `sender`, cualquier petición con `requestId` daría `UNKNOWN_REQUEST`, y después fallos de sesión que se derivan de un único error. Es el criterio de D-101 y D-117 aplicado al `sender`.
+- **Descartado:** comparar igualmente con el comprador y devolver también `UNKNOWN_REQUEST`.
+
+### D-135 · `INVALID_REQUEST` gana sobre `NOT_HELD`
+- **Fecha:** 2026-12
+- **Decisión:** en `RESOLVE_HOLDS`, una aparición de `body.confirm.<i>` o `body.release.<i>` marcada con `INVALID_REQUEST` (D-114, D-116) no lleva además `NOT_HELD`, aunque su sesión no pertenezca a la petición, no esté en `HELD` o tenga `heldUntil` vencido. Cada ruta lleva un solo fallo en `rejections`. Las apariciones sin `INVALID_REQUEST`, como la primera de un `sessionId` repetido en una sola lista, se comprueban como siempre. Precisa D-116.
+- **Motivo:** el coordinador tiene que quitar primero la aparición sobrante o contradictoria. Un segundo código en la misma ruta no le dice nada útil y rompe la regla de un fallo por ruta de D-116.
+- **Descartado:** dos fallos en la misma ruta; que `NOT_HELD` gane sobre `INVALID_REQUEST`.

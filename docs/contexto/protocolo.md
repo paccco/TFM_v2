@@ -226,7 +226,7 @@ de resultado, en la misma transacción que las sesiones resueltas, o en
 Artifact de resultado: `requestId`, `confirmed` y `released`, con los
 `sessionId` resueltos.
 
-### Peticiones no válidas (D-89, D-100, D-102, D-103, D-105, D-111 a D-117)
+### Peticiones no válidas (D-89, D-100, D-102, D-103, D-105, D-111 a D-117, D-134, D-135)
 | Petición | Caso | Código | Campo |
 |---|---|---|---|
 | Ambas | El Message no tiene forma de petición | `INVALID_MESSAGE` | `message` |
@@ -251,7 +251,11 @@ hace igualmente (D-128). En
 `RESOLVE_HOLDS` no se usa `NOT_AUTHORIZED`: un `sender` que no es el
 comprador del `requestId` se rechaza con `UNKNOWN_REQUEST` (D-113). Si un
 `sessionId` está en las dos listas y además repetido en alguna, se marcan
-todas sus apariciones, con un solo fallo por ruta (D-116).
+todas sus apariciones, con un solo fallo por ruta (D-116). Una aparición
+con `INVALID_REQUEST` no lleva además `NOT_HELD` (D-135). Si `sender`
+falta o tiene tipo incorrecto, en las dos peticiones se marca solo ese
+fallo: no se añade `UNKNOWN_REQUEST` ni `NOT_AUTHORIZED` y no se
+comprueban las sesiones de la petición (D-134).
 
 Que la AgentCard de una parte no declare la extensión, o no se pueda
 obtener, no rechaza `OPEN_ROUND`: esa sesión queda en `NOT_STARTED` y el
