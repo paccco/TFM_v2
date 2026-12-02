@@ -6,18 +6,18 @@
 | Objetivo | Confirmar o liberar, en una sola transacción, los acuerdos provisionales de una petición que indica el coordinador, y llevar cada sesión resuelta a `CLOSING` |
 | Precondiciones | El orquestador publica su AgentCard con `urn:tfm:negociacion:v1` y `required = true` (D-87). Existe el registro de la petición (D-83). No hace falta el arrendamiento de las sesiones (D-96). El modo de validación no interviene: las peticiones no se autocorrigen (D-89) |
 | Disparador | `SendMessage` del coordinador al orquestador con un `RESOLVE_HOLDS` |
-| Decisiones y reglas | D-19, D-50, D-63, D-69, D-77, D-82, D-84–D-89, D-92, D-93, D-95–D-98, D-101–D-104, D-106, D-109–D-118. AC-06-01 a AC-06-24 |
+| Decisiones y reglas | D-19, D-50, D-63, D-69, D-77, D-82, D-84–D-89, D-92, D-93, D-95–D-98, D-101–D-104, D-106, D-109–D-118, D-134, D-135. AC-06-01 a AC-06-26 |
 
 ## Flujo principal
 1. El orquestador recibe el Message con la cabecera `A2A-Extensions`, la URI en `extensions`, el sobre en `metadata["urn:tfm:negociacion:v1"]` y una Part `data` con el `mediaType` de petición (D-19, D-92, D-103). Lee `sender` del sobre y el `messageId`.
 2. Busca en el registro de peticiones una entrada con el mismo `sender` y `messageId`. No existe (D-109).
 3. Valida el sobre y el cuerpo: `type = RESOLVE_HOLDS`, `sender`, sin `sessionId` ni `turn`, `requestId`, `confirm` y `release` presentes con su tipo y sin campos no definidos. Recoge todos los fallos (D-89, D-93, D-101).
 4. Valida la petición:
-   - el `requestId` existe y su comprador es el `sender` (`UNKNOWN_REQUEST`, D-113);
+   - si `sender` no tiene fallo, el `requestId` existe y su comprador es el `sender` (`UNKNOWN_REQUEST`, D-113, D-134);
    - las dos listas no están vacías a la vez (`INVALID_REQUEST` en `body`, D-116);
    - ningún `sessionId` aparece en las dos listas (`INVALID_REQUEST` en cada aparición, D-116);
    - ningún `sessionId` se repite dentro de una misma lista (`INVALID_REQUEST` en cada aparición tras la primera, D-114). Si una sesión está a la vez repetida y en las dos listas, se marcan todas sus apariciones con un fallo por ruta (D-116).
-5. Si `requestId` no tiene ningún fallo (D-117), lee las sesiones de las dos listas y, con el reloj de la base de datos, comprueba que cada una pertenece a la petición, está en `HELD` y tiene `heldUntil` sin vencer (`NOT_HELD` en la ruta de su `sessionId`, sin estado, D-93, D-111, D-112).
+5. Si ni `sender` ni `requestId` tienen ningún fallo (D-117, D-134), lee las sesiones de las dos listas y, con el reloj de la base de datos, comprueba que cada una, salvo las apariciones ya marcadas con `INVALID_REQUEST` (D-135), pertenece a la petición, está en `HELD` y tiene `heldUntil` sin vencer (`NOT_HELD` en la ruta de su `sessionId`, sin estado, D-93, D-111, D-112).
 6. Sin fallos, en una sola transacción, con escritura condicional por versión de cada sesión (D-96):
    - cada sesión de `confirm` pasa a `CLOSING` con `outcome = AGREEMENT` y `agreedOffer` igual a la oferta acordada;
    - cada sesión de `release` pasa a `CLOSING` con `outcome = RELEASED`, `releaseReason = BUYER_DECISION` y `lastOffers` (D-82, D-86);
@@ -73,6 +73,8 @@
 - [ ] AC-06-22 · Un `sessionId` repetido en una lista y presente también en la otra genera un fallo `INVALID_REQUEST` por cada aparición, sin rutas duplicadas en `rejections`.
 - [ ] AC-06-23 · Si `requestId` falta, tiene tipo incorrecto o da `UNKNOWN_REQUEST`, `rejections` no lleva ningún `NOT_HELD`, pero sí los `INVALID_REQUEST` que correspondan.
 - [ ] AC-06-24 · La entrada del registro de peticiones lleva como ronda la última ronda abierta de la petición, también si resuelve sesiones de rondas anteriores; si el `requestId` falla o no se pudo leer, no lleva ronda ni `requestId`.
+- [ ] AC-06-25 · Si `sender` falta o tiene tipo incorrecto, `rejections` lleva ese fallo en `envelope.sender` y ningún `UNKNOWN_REQUEST` ni `NOT_HELD`, pero sí los `INVALID_REQUEST` que correspondan (D-134).
+- [ ] AC-06-26 · Si una sesión fuera de `HELD` está en las dos listas o repetida en una, cada aparición marcada con `INVALID_REQUEST` lleva solo ese fallo; la primera aparición de un `sessionId` repetido en una sola lista lleva `NOT_HELD` (D-135).
 
 ## Preguntas abiertas
 <!-- Lo que gemini-analista no puede deducir de docs/contexto/ va aquí, nunca se inventa -->
