@@ -1,6 +1,6 @@
 \chapter{Máquina de estados}
 
-Este capítulo explica los estados por los que pasa una sesión y lo que se guarda en cada uno. La definición completa está en \texttt{docs/contexto/maquina-estados.md}. Aquí solo se describe lo implementado: la apertura (CU-04), los turnos (CU-01 y CU-03), el aviso del acuerdo provisional (CU-05), su resolución por el comprador (CU-06) y el cierre (CU-02).
+Este capítulo explica los estados por los que pasa una sesión y lo que se guarda en cada uno. La definición completa está en \texttt{docs/contexto/maquina-estados.md}. Aquí solo se describe lo implementado: la apertura (CU-04), los turnos (CU-01 y CU-03), el aviso del acuerdo provisional (CU-05), su resolución por el comprador (CU-06), la caducidad de su plazo (CU-07) y el cierre (CU-02).
 
 \section{Estados de la sesión}
 
@@ -16,8 +16,8 @@ Este capítulo explica los estados por los que pasa una sesión y lo que se guar
      |       |    |                   |
      +-------+    | WITHDRAW,         | RESOLVE_HOLDS
    PROPOSE o      | COUNTEROFFER del  | (confirm o release)
-   COUNTEROFFER   | último turno o    |
-   (turn + 1)     | primer fallo      |
+   COUNTEROFFER   | último turno o    | o heldUntil
+   (turn + 1)     | primer fallo      | vencido
                   v                   |
                CLOSING <--------------+
                   | SESSION_CLOSE enviado o fallido
@@ -35,7 +35,7 @@ Este capítulo explica los estados por los que pasa una sesión y lo que se guar
   \texttt{CLOSED} & \texttt{SESSION\_CLOSE} se ha enviado o intentado a las dos partes. Es final, y el resultado no cambia (D-49). \\
 \end{tabular}
 
-Una sesión sale de \texttt{HELD} cuando el comprador la resuelve con \texttt{RESOLVE\_HOLDS} (CU-06, sección «Resolución del acuerdo»). La otra salida, la caducidad del plazo, está pendiente de implementar (\texttt{feature/caducidad-plazo}). Mientras tanto, una sesión cuyo \texttt{heldUntil} vence se queda en \texttt{HELD}.
+Una sesión sale de \texttt{HELD} de dos maneras. O la resuelve el comprador con \texttt{RESOLVE\_HOLDS} (CU-06), o vence su \texttt{heldUntil} (CU-07). Las dos se explican más abajo.
 
 \section{Subestados del turno}
 
@@ -76,7 +76,31 @@ Los envíos siguen las mismas reglas que los de \texttt{SESSION\_CLOSE} (secció
   \item La transacción que marca el último envío pendiente libera el arrendamiento: deja vacíos la instancia y su vencimiento (D-108, AC-05-12).
 \end{itemize}
 
-Antes de enviar, la misma escritura que renueva el arrendamiento comprueba con el reloj de PostgreSQL si \texttt{heldUntil} ha vencido (D-107). Si ha vencido, no se envía nada: los envíos siguen como \texttt{PENDIENTE} y la instancia suelta el arrendamiento. Es provisional: cuando se implemente la caducidad (CU-07, \texttt{feature/caducidad-plazo}), la misma instancia pasará la sesión a \texttt{CLOSING} con \texttt{RELEASED} sin soltarlo.
+Antes de enviar, la misma escritura que renueva el arrendamiento comprueba con el reloj de PostgreSQL si \texttt{heldUntil} ha vencido (D-107). Si ha vencido, no se envía nada: la misma instancia aplica la caducidad del plazo sin soltar el arrendamiento (D-107, AC-05-14, sección siguiente).
+
+\section{Caducidad del plazo}
+
+Una sesión en \texttt{HELD} cuyo \texttt{heldUntil} ha vencido según el reloj de PostgreSQL pasa a \texttt{CLOSING} con este resultado (CU-07, D-86):
+
+\begin{tabular}{p{3cm}p{10.5cm}}
+  \textbf{Campo} & \textbf{Valor} \\
+  \texttt{outcome} & \texttt{RELEASED} \\
+  \texttt{releaseReason} & \texttt{HOLD\_EXPIRED} \\
+  \texttt{lastOffers} & La última oferta de cada parte que llegó a ofertar, si alguna lo hizo (D-82). \\
+\end{tabular}
+
+En la misma escritura, los envíos de \texttt{AGREEMENT\_HELD} que seguían en \texttt{PENDIENTE} pasan a \texttt{DESCARTADO} (D-95), los dos envíos de \texttt{SESSION\_CLOSE} quedan en \texttt{PENDIENTE} y el arrendamiento pasa a la instancia que aplica la caducidad (D-65). Es una sola escritura condicional: exige que la versión sea la leída, que la sesión siga en \texttt{HELD}, que \texttt{heldUntil} haya vencido y que el arrendamiento esté libre o caducado (D-121). Si alguna condición falla, no escribe nada (AC-07-05). La caducidad no añade nada a los registros de solo añadir (AC-07-06).
+
+Hay dos caminos de entrada:
+
+\begin{itemize}
+  \item \textbf{La búsqueda periódica} encuentra la sesión (D-119, sección «Concurrencia y recuperación» del capítulo «Arquitectura»). No la toma: la escritura de la caducidad toma el arrendamiento en la misma operación que la transición.
+  \item \textbf{El aviso del acuerdo provisional} ve el plazo vencido antes de enviar (CU-05 2a). En ese caso la instancia ya tiene el arrendamiento, y la condición es que siga siendo suyo (D-107, AC-07-10).
+\end{itemize}
+
+Tras escribir, la misma instancia cierra la sesión con \texttt{SESSION\_CLOSE}, sin soltar el arrendamiento (D-122, AC-07-11).
+
+Si un \texttt{RESOLVE\_HOLDS} resolvió la sesión antes, la escritura de la caducidad no afecta a ninguna fila y el resultado del comprador se conserva (AC-07-07). Al revés, si la caducidad se adelanta, un \texttt{RESOLVE\_HOLDS} posterior se rechaza con \texttt{NOT\_HELD} (AC-06-19).
 
 \section{Resolución del acuerdo}
 
@@ -92,7 +116,7 @@ En cada sesión resuelta, los envíos de \texttt{AGREEMENT\_HELD} que seguían e
 
 Las sesiones, la Task de la petición y la entrada del registro de peticiones se escriben en una sola transacción. Si falla cualquier escritura, no se aplica nada (AC-06-03). Las sesiones de la petición que no aparecen en ninguna lista no cambian.
 
-Antes de escribir se comprueba cada sesión de las listas. Tiene que pertenecer a la petición, estar en \texttt{HELD} y tener \texttt{heldUntil} sin vencer según el reloj de PostgreSQL (D-111). Basta con que falle una para rechazar la petición entera, y entonces no cambia ninguna sesión. Una sesión con el plazo vencido sigue en \texttt{HELD}: el rechazo no aplica la caducidad.
+Antes de escribir se comprueba cada sesión de las listas. Tiene que pertenecer a la petición, estar en \texttt{HELD} y tener \texttt{heldUntil} sin vencer según el reloj de PostgreSQL (D-111). Basta con que falle una para rechazar la petición entera, y entonces no cambia ninguna sesión. El rechazo no aplica la caducidad: de eso se encarga la búsqueda periódica (sección anterior).
 
 Tras confirmar la transacción, la misma instancia toma el arrendamiento de cada sesión resuelta y envía \texttt{SESSION\_CLOSE} como en cualquier otro cierre (D-115). Si otra instancia se le adelanta, no hace nada.
 
@@ -117,6 +141,6 @@ Cada transición escribe el registro de sesión y sus filas de registro en una s
 
 \section{Concurrencia}
 
-Una instancia solo trabaja con una sesión si tiene su arrendamiento (D-63, D-65). Lo renueva al tomar la sesión, en cada sondeo y en cada transición, y lo libera al marcar el último envío de \texttt{AGREEMENT\_HELD}. Cada escritura exige que la versión del registro y la instancia sean las que leyó. Si otra instancia ha escrito antes, la escritura no afecta a ninguna fila y la instancia abandona la sesión sin escribir nada más.
+Una instancia solo trabaja con una sesión si tiene su arrendamiento (D-63, D-65). Lo renueva al tomar la sesión, en cada sondeo y en cada transición, y lo libera al marcar el último envío de \texttt{AGREEMENT\_HELD}. La caducidad del plazo lo toma en la misma escritura que la transición (D-121). Cada escritura exige que la versión del registro y la instancia sean las que leyó. Si otra instancia ha escrito antes, la escritura no afecta a ninguna fila y la instancia abandona la sesión sin escribir nada más.
 
 \texttt{RESOLVE\_HOLDS} es la excepción: no necesita el arrendamiento, porque la decisión llega del comprador y no de un trabajo en curso de la sesión (D-96). Escribe cada sesión con la condición de que su versión sea la que leyó, siga en \texttt{HELD} y su plazo no haya vencido. Si alguna escritura no afecta a ninguna fila, descarta la transacción entera, vuelve a leer y vuelve a evaluar la petición. Una instancia que estuviera enviando \texttt{AGREEMENT\_HELD} a esa sesión ve rechazada su siguiente escritura y abandona el envío.

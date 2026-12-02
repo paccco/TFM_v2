@@ -5,7 +5,7 @@ Cada sesión termina en uno de estos estados de la columna \texttt{estado} de la
 \begin{tabular}{lp{10cm}}
   \textbf{Estado} & \textbf{Qué significa} \\
   \texttt{NOT\_STARTED} & No llegó a negociar: la AgentCard de \texttt{failed\_party\_id} no se pudo obtener o no es válida. \\
-  \texttt{HELD} & Hay un acuerdo provisional. Su oferta está en \texttt{oferta\_acordada} y su plazo en \texttt{held\_until}. \\
+  \texttt{HELD} & Hay un acuerdo provisional. Su oferta está en \texttt{oferta\_acordada} y su plazo en \texttt{held\_until}. Si el plazo vence, el orquestador libera el acuerdo en unos segundos. \\
   \texttt{CLOSING} & El resultado está decidido; el orquestador está avisando a las partes. \\
   \texttt{CLOSED} & El orquestador ha avisado a las dos partes, o lo ha intentado. Es el estado final. \\
 \end{tabular}
@@ -17,7 +17,7 @@ En \texttt{CLOSING} y \texttt{CLOSED}, la columna \texttt{resultado} dice cómo 
 \begin{tabular}{lp{9.5cm}}
   \textbf{\texttt{outcome}} & \textbf{Qué ha pasado} \\
   \texttt{AGREEMENT} & El comprador confirmó el acuerdo provisional con \texttt{RESOLVE\_HOLDS}. \texttt{agreedOffer} es la oferta acordada. \\
-  \texttt{RELEASED} & El comprador liberó el acuerdo provisional con \texttt{RESOLVE\_HOLDS}, y \texttt{releaseReason} vale \texttt{BUYER\_DECISION}. \\
+  \texttt{RELEASED} & El acuerdo provisional se liberó. \texttt{releaseReason} dice por qué: \texttt{BUYER\_DECISION} si el comprador lo liberó con \texttt{RESOLVE\_HOLDS}, o \texttt{HOLD\_EXPIRED} si venció \texttt{held\_until} sin que el comprador lo resolviera. \\
   \texttt{WITHDRAWN} & Una parte se retiró. \texttt{withdrawnBy} dice cuál y \texttt{reason}, su motivo si lo dio. \\
   \texttt{NO\_AGREEMENT} & Se agotaron los turnos sin acuerdo: la última respuesta fue un \texttt{COUNTEROFFER} en el turno \texttt{maxTurns}. \\
   \texttt{ABORTED} & Un agente falló en todos los intentos de un turno: el primero y sus \texttt{maxRetries} reintentos. \texttt{lastFailure} dice el primer fallo del último intento, con su código y su campo. Los fallos de cada intento están en la tabla \texttt{fallos}, por \texttt{turn} y \texttt{attempt}. \\
@@ -38,7 +38,7 @@ La columna \texttt{envios\_close} dice, por parte, si \texttt{SESSION\_CLOSE} se
 
 Un aviso fallido no cambia el resultado ni se reintenta: la sesión pasa igualmente a \texttt{CLOSED}.
 
-En \texttt{envios\_agreement}, \texttt{DESCARTADO} indica que el comprador resolvió el acuerdo antes de que se enviara \texttt{AGREEMENT\_HELD} a esa parte. Esa parte solo recibe \texttt{SESSION\_CLOSE}, que ya trae el resultado final.
+En \texttt{envios\_agreement}, \texttt{DESCARTADO} indica que el acuerdo se resolvió antes de enviar \texttt{AGREEMENT\_HELD} a esa parte, por decisión del comprador o porque venció el plazo. Esa parte solo recibe \texttt{SESSION\_CLOSE}, que ya trae el resultado final.
 
 \section{Detalle de la negociación}
 

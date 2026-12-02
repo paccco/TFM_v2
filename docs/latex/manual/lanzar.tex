@@ -25,7 +25,7 @@ La sesión que abre el coordinador negocia 10 kg del producto \texttt{p1} en eur
   \texttt{ORQUESTADOR\_URL} & URL del orquestador. La usa el coordinador. \\
 \end{tabular}
 
-Estas variables son opcionales y cambian la estrategia fija para probar los finales sin acuerdo y la autocorrección:
+Estas variables son opcionales y cambian la estrategia fija para probar los finales sin acuerdo, la caducidad del plazo y la autocorrección:
 
 \begin{tabular}{lp{6.2cm}}
   \textbf{Variable} & \textbf{Contenido} \\
@@ -33,6 +33,7 @@ Estas variables son opcionales y cambian la estrategia fija para probar los fina
   \texttt{VENDEDOR\_RETIRADA\_TURNO} & Turno en el que el vendedor responde con \texttt{WITHDRAW}. \\
   \texttt{COMPRADOR\_MAX\_TURNOS} & \texttt{maxTurns} de la sesión. Con 2, el \texttt{COUNTEROFFER} del vendedor cierra con \texttt{NO\_AGREEMENT}. \\
   \texttt{COMPRADOR\_MODO} & \texttt{validationMode} de la sesión: \texttt{STRICT}, por defecto, o \texttt{TOLERANT}. \\
+  \texttt{COMPRADOR\_PLAZO} & \texttt{holdTimeoutSeconds} de la sesión, en segundos. Si está definida, el coordinador no confirma el acuerdo y la sesión termina con \texttt{RELEASED} y \texttt{HOLD\_EXPIRED} al vencer el plazo. \\
   \texttt{VENDEDOR\_FORMATO\_LIBRE} & Si está definida, el vendedor escribe el tipo en minúsculas y el precio como texto, \texttt{"12,50 €"}. En \texttt{TOLERANT} se corrige; en \texttt{STRICT} aborta la sesión. \\
 \end{tabular}
 
