@@ -251,7 +251,7 @@ def test_cuerpo_sin_sessions_o_con_lista_vacia() -> None:
 
 
 def test_limite_requestid_siempre_se_rechaza() -> None:
-    """Límite de v0.1.0: exista o no la petición."""
+    """AC-04-14, con el límite de v0.1.0: exista o no la petición, y sea de quien sea."""
     assert fallos_de({**cuerpo(), "requestId": "cualquiera"}) == [
         ("UNKNOWN_REQUEST", "body.requestId")
     ]
@@ -491,3 +491,60 @@ def test_ac_06_15_repetida_en_una_lista_marca_las_apariciones_posteriores() -> N
         Fallo("INVALID_REQUEST", "body.confirm.1"),
         Fallo("INVALID_REQUEST", "body.confirm.2"),
     ]
+
+
+def test_ac_06_16_sobre_con_campo_no_definido() -> None:
+    """AC-06-16, D-89: nada se corrige en ningún modo."""
+    assert fallos_de(resolver(), {**SOBRE_RESOLVER, "otro": "x"}) == [
+        ("UNKNOWN_FIELD", "envelope.otro")
+    ]
+
+
+def test_ac_06_22_repetida_en_una_lista_y_presente_en_la_otra() -> None:
+    """AC-06-22, D-116: un fallo por aparición, sin rutas duplicadas."""
+    assert fallos_resolver(resolver(confirm=[S1, S1], release=[S1])) == [
+        Fallo("INVALID_REQUEST", "body.confirm.0"),
+        Fallo("INVALID_REQUEST", "body.confirm.1"),
+        Fallo("INVALID_REQUEST", "body.release.0"),
+    ]
+
+
+# --- D-134: sin comprobaciones del comprador si el `sender` falla ---
+
+
+@pytest.mark.parametrize(
+    "sobre, fallo",
+    [
+        ({"type": "OPEN_ROUND"}, "MISSING_FIELD"),
+        ({"type": "OPEN_ROUND", "sender": 1}, "WRONG_TYPE"),
+    ],
+)
+def test_ac_04_32_sender_fallido_sin_unknown_request_ni_not_authorized(
+    sobre: dict[str, Any], fallo: str
+) -> None:
+    """AC-04-32, D-134: sí los demás fallos estructurales y los `INVALID_CONFIG`."""
+    datos = {**cuerpo(config(maxTurns=1.0)), "requestId": PETICION, "otro": 1}
+    assert fallos_de(datos, sobre) == [
+        ("UNKNOWN_FIELD", "body.otro"),
+        ("INVALID_CONFIG", "body.sessions.0.config.maxTurns"),
+        (fallo, "envelope.sender"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "sobre, fallo",
+    [
+        ({"type": "RESOLVE_HOLDS"}, "MISSING_FIELD"),
+        ({"type": "RESOLVE_HOLDS", "sender": 1}, "WRONG_TYPE"),
+    ],
+)
+def test_ac_06_25_sender_fallido_sin_unknown_request(
+    sobre: dict[str, Any], fallo: str
+) -> None:
+    """AC-06-25, D-134: sí los `INVALID_REQUEST`; el `requestId` queda sin comprobar."""
+    v = validar(mensaje(resolver(confirm=[S1, S1], release=[]), sobre))
+    assert v.fallos == [
+        Fallo("INVALID_REQUEST", "body.confirm.1"),
+        Fallo(fallo, "envelope.sender"),
+    ]
+    assert v.request_id is None

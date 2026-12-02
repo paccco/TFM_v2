@@ -6,7 +6,7 @@
 | Objetivo | Validar la petición, crear las sesiones de la ronda, comprobar sus AgentCards y devolver al coordinador qué sesiones han empezado |
 | Precondiciones | El orquestador publica su AgentCard con `urn:tfm:negociacion:v1` y `required = true` (D-87) y con el esquema HTTP bearer (D-128). El coordinador tiene un token asociado a su `partyId`. A partir de la ronda 2, existe el registro de la petición (D-83). El modo de validación no interviene: las peticiones no se autocorrigen (D-89) |
 | Disparador | `SendMessage` del coordinador al orquestador con un `OPEN_ROUND` |
-| Decisiones y reglas | D-04, D-18, D-19, D-25, D-29, D-30, D-50, D-63, D-65–D-67, D-69, D-79, D-83, D-87–D-94, D-97–D-106, D-127–D-129. AC-04-01 a AC-04-31 |
+| Decisiones y reglas | D-04, D-18, D-19, D-25, D-29, D-30, D-50, D-63, D-65–D-67, D-69, D-79, D-83, D-87–D-94, D-97–D-106, D-127–D-129, D-134. AC-04-01 a AC-04-32 |
 
 ## Flujo principal
 1. El orquestador recibe el Message con la cabecera `A2A-Extensions`, la URI en `extensions`, el sobre en `metadata["urn:tfm:negociacion:v1"]` y una Part `data` de `mediaType` de petición (D-19, D-92, D-103). Lee `sender` del sobre y el `messageId`.
@@ -14,12 +14,12 @@
 3. Valida el sobre y el cuerpo: `type = OPEN_ROUND`, `sender`, sin `sessionId` ni `turn`, campos obligatorios, tipos, enumerados y ausencia de campos no definidos. Recoge todos los fallos (D-89, D-93, D-101).
 4. Valida la petición:
    - Ronda 1: sin `requestId`.
-   - Ronda ≥ 2: el `requestId` existe y su comprador es el `sender` (`UNKNOWN_REQUEST`, D-102).
-   - Ronda ≥ 2: ninguna sesión de la petición está en `CREATED` o `NEGOTIATING`. Ningún `itemId` coincide con el de una sesión de la petición en `HELD`, ni con el de una en `CLOSING` o `CLOSED` con `AGREEMENT` (`ROUND_CONFLICT`, D-100, D-105).
+   - Ronda ≥ 2, si `sender` no tiene fallo: el `requestId` existe y su comprador es el `sender` (`UNKNOWN_REQUEST`, D-102, D-134).
+   - Ronda ≥ 2, si ni `sender` ni `requestId` tienen fallo: ninguna sesión de la petición está en `CREATED` o `NEGOTIATING`. Ningún `itemId` coincide con el de una sesión de la petición en `HELD`, ni con el de una en `CLOSING` o `CLOSED` con `AGREEMENT` (`ROUND_CONFLICT`, D-100, D-105, D-134).
 5. Valida las configuraciones:
    - resuelve los valores efectivos con los valores por defecto y comprueba sus restricciones (`INVALID_CONFIG`, D-90, D-91);
    - comprueba que los `itemId` son distintos y que el `partyId` del `BUYER` es el mismo en todas las sesiones (`INVALID_CONFIG`);
-   - si el `BUYER` es el mismo en todas, comprueba que coincide con el `sender` (`NOT_AUTHORIZED` en `envelope.sender`, D-102);
+   - si el `BUYER` es el mismo en todas y `sender` no tiene fallo, comprueba que coincide con el `sender` (`NOT_AUTHORIZED` en `envelope.sender`, D-102, D-134);
    - comprueba que el `sender` es la identidad autenticada (`NOT_AUTHORIZED` en `envelope.sender`, D-128), con un solo fallo por ruta;
    - comprueba que el origen de cada `agentCardUrl` está en la lista de orígenes permitidos (`INVALID_CONFIG`, D-129).
 6. Sin fallos, en una sola transacción:
@@ -94,6 +94,7 @@
 - [ ] AC-04-29 · Un `sender` distinto de la identidad autenticada, aunque coincida con el `BUYER`, rechaza con `NOT_AUTHORIZED` en `envelope.sender`, con un solo fallo en esa ruta, y su entrada no cuenta para la unicidad de `sender` + `messageId` (D-128).
 - [ ] AC-04-30 · `GetTask` de una Task de otra identidad responde `TaskNotFoundError`, igual que con una Task inexistente (D-128).
 - [ ] AC-04-31 · Un `agentCardUrl` con un origen fuera de la lista rechaza la ronda con `INVALID_CONFIG` en `body.sessions.<i>.config.parties.<j>.agentCardUrl`, sin ninguna petición de red. Una AgentCard que responde con una redirección deja la sesión en `NOT_STARTED` y la redirección no se sigue (D-129).
+- [ ] AC-04-32 · Si `sender` falta o tiene tipo incorrecto, `rejections` lleva ese fallo en `envelope.sender` y ningún `UNKNOWN_REQUEST`, `NOT_AUTHORIZED` ni `ROUND_CONFLICT`, pero sí los demás fallos estructurales y los `INVALID_CONFIG` que correspondan (D-134).
 
 ## Preguntas abiertas
 <!-- Lo que gemini-analista no puede deducir de docs/contexto/ va aquí, nunca se inventa -->

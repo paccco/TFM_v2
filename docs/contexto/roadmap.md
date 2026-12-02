@@ -97,7 +97,7 @@ Cada rama de este hito añade su escenario extremo a extremo con agentes simulad
 - **LaTeX:** `tecnica/` Máquina de estados; `manual/` Leer el resultado.
 
 ### `feature/rechazos-peticiones`
-- **CU y AC:** CU-04 y CU-06. AC-04-14, AC-04-18, AC-04-19; AC-06-10 a AC-06-18, AC-06-22, AC-06-23.
+- **CU y AC:** CU-04 y CU-06. AC-04-14, AC-04-18, AC-04-19, AC-04-32; AC-06-10 a AC-06-18, AC-06-22, AC-06-23, AC-06-25, AC-06-26.
 - **Depende de:** H1.
 - **Pruebas:** una petición por código de rechazo; duplicados en serie y a la vez, con dos conexiones; plazo vencido con un `heldUntil` sembrado.
 - **LaTeX:** `tecnica/` Protocolo (peticiones no válidas); `manual/` Errores visibles.
