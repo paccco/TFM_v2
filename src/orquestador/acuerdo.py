@@ -7,6 +7,7 @@ libera el arrendamiento.
 
 from datetime import UTC
 
+from orquestador.caducidad import aplicar_caducidad  # noqa: F401
 from orquestador.cierre import AGREEMENT_HELD, Lote, enviar_lote, pendientes_de
 from orquestador.rondas import FIN_ARRENDAMIENTO, Entorno
 from orquestador.turnos import conexion_exacta
