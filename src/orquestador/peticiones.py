@@ -5,6 +5,7 @@ Es una función pura: no consulta la base de datos ni la red. Lo que necesita de
 (identidad autenticada y orígenes permitidos) llega como parámetro.
 """
 
+import string
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -19,6 +20,8 @@ MEDIA_RESULTADO = "application/vnd.tfm.negociacion.resultado+json"  # D-92
 OPEN_ROUND = "OPEN_ROUND"
 RESOLVE_HOLDS = "RESOLVE_HOLDS"
 TIPOS_PETICION = {OPEN_ROUND, RESOLVE_HOLDS}
+# D-141: los UUID de las peticiones se comparan sin distinguir mayúsculas, solo las ASCII.
+MINUSCULAS = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 # D-91: por campo, valor por defecto y mínimo (`maquina-estados.md` §5).
 PARAMETROS_NUMERICOS = {
@@ -231,6 +234,8 @@ def _validar_resolucion(
         return None, [], []
     _campos_no_definidos(cuerpo, {"requestId", "confirm", "release"}, "body", fallos)
     request_id = _texto(cuerpo, "requestId", "body", fallos)
+    if request_id is not None:
+        request_id = request_id.translate(MINUSCULAS)  # D-141
     if request_id is not None and sender != identidad:
         if sender is not None:
             fallos.add(Fallo("UNKNOWN_REQUEST", "body.requestId"))
@@ -246,7 +251,7 @@ def _validar_resolucion(
             listas[nombre] = []
             for i, valor in enumerate(cuerpo[nombre]):
                 if isinstance(valor, str):
-                    listas[nombre].append(valor)
+                    listas[nombre].append(valor.translate(MINUSCULAS))  # D-141
                 else:
                     listas[nombre].append(None)
                     fallos.add(Fallo("WRONG_TYPE", f"body.{nombre}.{i}"))
@@ -287,6 +292,8 @@ def _validar_cuerpo(
         request_id = _texto(cuerpo, "requestId", "body", fallos)
         if sender != identidad:
             request_id = None
+        elif request_id is not None:
+            request_id = request_id.translate(MINUSCULAS)  # D-141
 
     if "sessions" not in cuerpo:
         fallos.add(Fallo("MISSING_FIELD", "body.sessions"))
