@@ -513,3 +513,43 @@ def test_ac_06_24_entrada_con_la_ultima_ronda_aunque_resuelva_la_primera(
         "ACEPTADA",
         [],
     )
+
+
+# --- D-141 ---------------------------------------------------------------------------------
+
+
+def test_d_141_en_mayusculas_se_aplica_y_el_artifact_va_en_minusculas(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    ent, request_id, [s0, s1] = sembrar(dsn, agentes)
+    task = resolver_(ent, request_id.upper(), [s0.upper()], [s1.upper()]).task
+    assert task.status.state == TaskState.TASK_STATE_COMPLETED
+    assert MessageToDict(task.artifacts[0].parts[0].data) == {
+        "requestId": request_id,
+        "confirmed": [s0],
+        "released": [s1],
+    }
+    assert fila(dsn, s0)["estado"] == "CLOSING"
+
+
+def test_d_141_la_misma_sesion_en_mayusculas_y_en_minusculas_es_invalid_request(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    ent, request_id, [s0, _] = sembrar(dsn, agentes)
+    task = resolver_(ent, request_id, [s0.upper()], [s0]).task
+    assert [(x["code"], x["field"]) for x in rechazos(task)] == [
+        ("INVALID_REQUEST", "body.confirm.0"),
+        ("INVALID_REQUEST", "body.release.0"),
+    ]
+
+
+@pytest.mark.parametrize("forma", ["sin-guiones", "entre-llaves"])
+def test_d_141_ninguna_otra_forma_de_la_sesion(
+    dsn: str, agentes: ServidorHttp, forma: str
+) -> None:
+    ent, request_id, [s0, _] = sembrar(dsn, agentes)
+    pedida = {"sin-guiones": s0.replace("-", ""), "entre-llaves": "{" + s0 + "}"}[forma]
+    task = resolver_(ent, request_id, [pedida], []).task
+    assert [(x["code"], x["field"]) for x in rechazos(task)] == [
+        ("NOT_HELD", "body.confirm.0")
+    ]

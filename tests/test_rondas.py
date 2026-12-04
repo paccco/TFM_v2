@@ -60,14 +60,15 @@ def config(
 
 def mensaje(
     *configs: dict[str, Any],
-    sender: str = COMPRADOR,
+    sender: str | None = COMPRADOR,
     message_id: str = "m1",
     media: str = MEDIA_PETICION,
-    request_id: str | None = None,
+    request_id: Any = None,
     items: list[str] | None = None,
 ) -> Message:
     m = Message(message_id=message_id, extensions=[URI_EXTENSION])
-    ParseDict({URI_EXTENSION: {"type": "OPEN_ROUND", "sender": sender}}, m.metadata)
+    sobre = {"type": "OPEN_ROUND"} | ({} if sender is None else {"sender": sender})
+    ParseDict({URI_EXTENSION: sobre}, m.metadata)
     valor = Value()
     nombres = items or [f"i{n}" for n in range(len(configs))]
     cuerpo: dict[str, Any] = {
@@ -860,3 +861,119 @@ def test_d_140_item_repetido_y_en_held_un_fallo_por_ruta(
         ("ROUND_CONFLICT", "body.sessions.0.itemId"),
         ("INVALID_CONFIG", "body.sessions.1.itemId"),
     ]
+
+
+# --- D-141 y tests pendientes del revisor de varias-sesiones ---------------------------------
+
+
+def test_d_141_ronda_2_con_el_request_id_en_mayusculas(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    request_id, por_item = primera_ronda(dsn, agentes, n=1)
+    poner(dsn, por_item["i0"], "CLOSED", "NO_AGREEMENT")
+    r = ronda_2(dsn, agentes, request_id.upper(), ["i0"])
+    assert r.task.status.state == TaskState.TASK_STATE_WORKING
+    assert entrada(dsn, "ronda-2") == (request_id, 2, "ACEPTADA", [])
+
+
+@pytest.mark.parametrize("forma", ["sin-guiones", "entre-llaves"])
+def test_d_141_ninguna_otra_forma_del_uuid(
+    dsn: str, agentes: ServidorHttp, forma: str
+) -> None:
+    request_id, por_item = primera_ronda(dsn, agentes, n=1)
+    poner(dsn, por_item["i0"], "CLOSED", "NO_AGREEMENT")
+    pedido = {
+        "sin-guiones": request_id.replace("-", ""),
+        "entre-llaves": "{" + request_id + "}",
+    }[forma]
+    r = ronda_2(dsn, agentes, pedido, ["i0"])
+    assert rechazos(r) == [("UNKNOWN_REQUEST", "body.requestId")]
+
+
+def en_conflicto(dsn: str, agentes: ServidorHttp) -> str:
+    """Petición cuya ronda 2 daría ROUND_CONFLICT en `requestId` y en `i0`."""
+    request_id, por_item = primera_ronda(dsn, agentes)
+    poner(dsn, por_item["i0"], "HELD")
+    poner(dsn, por_item["i1"], "NEGOTIATING")
+    return request_id
+
+
+def test_ac_04_29_sender_suplantado_solo_not_authorized(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """AC-04-29, D-128, D-139: sin comprobar la petición; la entrada sin `requestId` ni ronda."""
+    request_id = en_conflicto(dsn, agentes)
+    r = ronda_2(dsn, agentes, request_id, ["i0"], identidad="otro")
+    assert rechazos(r) == [("NOT_AUTHORIZED", "envelope.sender")]
+    assert entrada(dsn, "ronda-2") == (None, None, "RECHAZADA", ["NOT_AUTHORIZED"])
+
+
+def test_d_117_request_id_con_tipo_erroneo_sin_round_conflict(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    en_conflicto(dsn, agentes)
+    m = mensaje(config(agentes), message_id="ronda-2", request_id=1, items=["i0"])
+    r = recibir(entorno(dsn, agentes), m)
+    assert rechazos(r) == [("WRONG_TYPE", "body.requestId")]
+
+
+def test_ac_04_32_sender_ausente_sin_unknown_request_ni_round_conflict(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    request_id = en_conflicto(dsn, agentes)
+    m = mensaje(
+        config(agentes),
+        sender=None,
+        message_id="ronda-2",
+        request_id=request_id,
+        items=["i0"],
+    )
+    r = recibir(entorno(dsn, agentes), m)
+    assert rechazos(r) == [("MISSING_FIELD", "envelope.sender")]
+
+
+def test_ac_04_20_otra_escritura_deja_la_peticion_libre(
+    dsn: str, agentes: ServidorHttp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC-04-20, flujo 6a, D-101: la escritura por versión falla, se relee y, como la petición
+    sigue libre, se acepta como ronda 2."""
+    request_id, por_item = primera_ronda(dsn, agentes, n=1)
+    poner(dsn, por_item["i0"], "CLOSED", "NO_AGREEMENT")
+    leer = rondas.leer_peticion
+    lecturas = 0
+
+    async def leer_y_subir_version(*args: Any) -> Any:
+        nonlocal lecturas
+        leida = await leer(*args)
+        lecturas += 1
+        if lecturas == 1:
+            with psycopg.connect(dsn) as c:
+                c.execute("UPDATE peticiones SET version = version + 1")
+        return leida
+
+    monkeypatch.setattr(rondas, "leer_peticion", leer_y_subir_version)
+    r = ronda_2(dsn, agentes, request_id, ["i0"])
+    assert lecturas == 2
+    assert r.task.status.state == TaskState.TASK_STATE_WORKING
+    assert entrada(dsn, "ronda-2") == (request_id, 2, "ACEPTADA", [])
+
+
+def test_ac_04_08_misma_parte_en_la_ronda_1_y_en_la_2(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """AC-04-08, D-99: cada ronda pide de nuevo la AgentCard de cada parte."""
+    ent = entorno(dsn, agentes)
+    m = mensaje(config(agentes, vendedor="error"), message_id="ronda-1")
+    [s1] = recibir(ent, m).sesiones
+    asyncio.run(comprobar_sesion(ent, s1))
+    [(request_id,)] = filas(dsn, "SELECT request_id::text FROM peticiones")
+    m = mensaje(
+        config(agentes, vendedor="error"),
+        message_id="ronda-2",
+        request_id=request_id,
+        items=["i0"],
+    )
+    [s2] = recibir(ent, m).sesiones
+    asyncio.run(comprobar_sesion(ent, s2))
+    assert agentes.visitas.count("GET /con.json") == 2
+    assert agentes.visitas.count("GET /error.json") == 2
