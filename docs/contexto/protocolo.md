@@ -170,7 +170,7 @@ Abre una ronda de sesiones de una petición (D-83, D-88).
 
 | Campo | Tipo | Obligatorio | Contenido |
 |---|---|---|---|
-| `requestId` | cadena (UUID) | Desde la ronda 2 | Petición a la que pertenece la ronda. Ausente en la primera ronda: el orquestador lo genera |
+| `requestId` | cadena (UUID) | Desde la ronda 2 | Petición a la que pertenece la ronda. Ausente en la primera ronda: el orquestador lo genera. Se compara sin distinguir mayúsculas (D-141) |
 | `sessions` | lista de `{itemId, config}` | Sí, al menos una | Una entrada por partida. `itemId`: cadena que identifica la partida para el coordinador, distinta dentro de la ronda. `config`: configuración de la sesión (`configuracion-sesion.md`) |
 
 El orquestador valida todas las configuraciones, crea las sesiones en
@@ -209,9 +209,9 @@ resuelve (D-77).
 
 | Campo | Tipo | Obligatorio | Contenido |
 |---|---|---|---|
-| `requestId` | cadena (UUID) | Sí | Petición a la que pertenecen las sesiones |
-| `confirm` | lista de `sessionId` | Sí (puede estar vacía) | Sesiones en `HELD` que pasan a `CLOSING` con `AGREEMENT` |
-| `release` | lista de `sessionId` | Sí (puede estar vacía) | Sesiones en `HELD` que pasan a `CLOSING` con `RELEASED` y `releaseReason = BUYER_DECISION` |
+| `requestId` | cadena (UUID) | Sí | Petición a la que pertenecen las sesiones. Se compara sin distinguir mayúsculas (D-141) |
+| `confirm` | lista de `sessionId` | Sí (puede estar vacía) | Sesiones en `HELD` que pasan a `CLOSING` con `AGREEMENT`. Se comparan sin distinguir mayúsculas (D-141) |
+| `release` | lista de `sessionId` | Sí (puede estar vacía) | Sesiones en `HELD` que pasan a `CLOSING` con `RELEASED` y `releaseReason = BUYER_DECISION`. Se comparan sin distinguir mayúsculas (D-141) |
 
 Cada sesión de las listas debe pertenecer a la petición, estar en `HELD`
 y tener `heldUntil` sin vencer según el reloj de la base de datos. Una

@@ -6,7 +6,7 @@
 | Objetivo | Validar la petición, crear las sesiones de la ronda, comprobar sus AgentCards y devolver al coordinador qué sesiones han empezado |
 | Precondiciones | El orquestador publica su AgentCard con `urn:tfm:negociacion:v1` y `required = true` (D-87) y con el esquema HTTP bearer (D-128). El coordinador tiene un token asociado a su `partyId`. A partir de la ronda 2, existe el registro de la petición (D-83). El modo de validación no interviene: las peticiones no se autocorrigen (D-89) |
 | Disparador | `SendMessage` del coordinador al orquestador con un `OPEN_ROUND` |
-| Decisiones y reglas | D-04, D-18, D-19, D-25, D-29, D-30, D-50, D-63, D-65–D-67, D-69, D-79, D-83, D-87–D-94, D-97–D-106, D-127–D-129, D-134, D-139, D-140. AC-04-01 a AC-04-32 |
+| Decisiones y reglas | D-04, D-18, D-19, D-25, D-29, D-30, D-50, D-63, D-65–D-67, D-69, D-79, D-83, D-87–D-94, D-97–D-106, D-127–D-129, D-134, D-139–D-141. AC-04-01 a AC-04-32 |
 
 ## Flujo principal
 1. El orquestador recibe el Message con la cabecera `A2A-Extensions`, la URI en `extensions`, el sobre en `metadata["urn:tfm:negociacion:v1"]` y una Part `data` de `mediaType` de petición (D-19, D-92, D-103). Lee `sender` del sobre y el `messageId`.
