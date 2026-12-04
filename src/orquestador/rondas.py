@@ -104,7 +104,8 @@ async def recepcion_original(
     if error.diag.constraint_name != INDICE_DUPLICADOS:
         raise error
     original = await task_original(entorno.dsn, validada.sender, mensaje.message_id)
-    assert original is not None  # la transacción de la copia ya está confirmada
+    if original is None:  # no pasa: la transacción de la copia ya está confirmada
+        raise RuntimeError(f"Sin Task original para el messageId {mensaje.message_id}")
     return Recepcion(original, [])
 
 
