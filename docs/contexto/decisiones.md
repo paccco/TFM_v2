@@ -982,3 +982,15 @@ Decisiones tomadas al implementar CU-01 y CU-03 en `feature/turnos`.
 - **Decisión:** en `OPEN_ROUND`, una entrada de `sessions` cuyo `itemId` ya lleva `INVALID_CONFIG` por repetido (D-102) no lleva además `ROUND_CONFLICT` en `body.sessions.<i>.itemId`, aunque coincida con una sesión de la petición en `HELD`, o en `CLOSING` o `CLOSED` con `AGREEMENT`. La primera aparición se comprueba como siempre. Cada ruta lleva un solo fallo en `rejections`. Precisa D-100 y D-105.
 - **Motivo:** el coordinador tiene que quitar antes la entrada repetida; un segundo código en la misma ruta no le dice nada útil. Mismo criterio que D-135.
 - **Descartado:** los dos fallos en la misma ruta.
+
+### D-141 · Mayúsculas en los UUID de las peticiones del comprador
+- **Fecha:** 2026-12
+- **Decisión:** el `requestId` de `OPEN_ROUND` y `RESOLVE_HOLDS` y los `sessionId` de `body.confirm` y `body.release` se comparan sin distinguir mayúsculas y minúsculas ASCII: se pasan a minúsculas al validar. Ninguna otra forma se normaliza (sin guiones, entre llaves…). Dos apariciones que solo difieren en mayúsculas cuentan como repetidas (D-114, D-116). El Artifact de `RESOLVE_HOLDS` devuelve los `sessionId` en minúsculas. No es una autocorrección (D-89). Precisa D-102 y D-113.
+- **Motivo:** RFC 9562: un UUID en texto no distingue mayúsculas.
+- **Descartado:** comparar tal como llega; aceptar cualquier forma que PostgreSQL admita como UUID.
+
+### D-142 · R-03 y R-07 en `envelope.type` se acumulan
+- **Fecha:** 2026-12
+- **Decisión:** si `envelope.type` incumple R-03 y R-07, se acumulan: en `STRICT`, dos fallos en la ruta, y los dos van en `retryReason`; en `TOLERANT`, dos coerciones encadenadas, cada una con su R-xx. Precisa R-03 y R-07; no cambia D-137.
+- **Motivo:** son defectos independientes y la traza debe ser fiel (D-123).
+- **Descartado:** un único fallo con R-07; un criterio mixto.

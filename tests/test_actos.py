@@ -590,3 +590,12 @@ def test_el_valor_original_se_puede_guardar() -> None:
     t = task({"offer": oferta(unit="k\x00g\ud800")}, sobre())
     [coercion] = validar_en(t, 1, True).coerciones
     assert coercion.original == "kg?"
+
+
+def test_d_142_estricto_r_03_y_r_07_en_el_mismo_campo_dejan_dos_fallos() -> None:
+    """D-142: «propose» en el turno 2 incumple R-03 y R-07; los dos van a `retryReason`."""
+    t = task({"offer": oferta()}, sobre("propose", 2, VENDEDOR))
+    assert fallos(t, turn=2, sender=VENDEDOR) == [
+        Fallo("INVALID_FORMAT", "envelope.type"),
+        Fallo("ACT_NOT_ALLOWED", "envelope.type"),
+    ]

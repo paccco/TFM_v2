@@ -138,6 +138,8 @@ Cada ruta lleva un solo fallo. Si una aparición ya tiene \texttt{INVALID\_REQUE
 
 En la entrada del registro de peticiones, la ronda es la última que se abrió en la petición; si el \texttt{requestId} falla o no se llegó a comprobar porque falla el \texttt{sender}, la entrada no lleva ni \texttt{requestId} ni ronda (D-118, D-134).
 
+En las dos peticiones, el \texttt{requestId} y los \texttt{sessionId} de \texttt{confirm} y \texttt{release} se comparan sin distinguir mayúsculas, como manda el RFC 9562 para los UUID: se pasan a minúsculas ASCII al validar (D-141). No es una autocorrección, porque las peticiones no se corrigen (D-89), y ninguna otra forma se acepta: un UUID sin guiones o entre llaves no coincide con nada y da \texttt{UNKNOWN\_REQUEST} o \texttt{NOT\_HELD}. Por lo mismo, dos apariciones que solo difieren en mayúsculas son la misma sesión y llevan \texttt{INVALID\_REQUEST}, y el Artifact de \texttt{RESOLVE\_HOLDS} devuelve los \texttt{sessionId} en minúsculas.
+
 Las sesiones resueltas se escriben siempre en el mismo orden, el de su \texttt{sessionId}. Así, dos peticiones que resuelven sesiones en común no se bloquean entre sí en la base de datos.
 
 \section{Turnos con los agentes}

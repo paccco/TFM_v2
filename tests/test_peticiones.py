@@ -563,3 +563,45 @@ def test_ac_06_25_sender_fallido_sin_unknown_request(
         Fallo(fallo, "envelope.sender"),
     ]
     assert v.request_id is None
+
+
+# --- D-141: los UUID de las peticiones no distinguen mayúsculas ---
+
+
+def test_d_141_request_id_de_open_round_en_minusculas() -> None:
+    v = validar(mensaje({**cuerpo(), "requestId": PETICION.upper().replace("1", "A")}))
+    assert v.fallos == []
+    assert v.request_id == PETICION.replace("1", "a")
+
+
+def test_d_141_resolve_holds_en_minusculas() -> None:
+    v = validar(
+        mensaje(
+            resolver(requestId="ABCDEF00-" + PETICION[9:], confirm=[S1.upper()]),
+            SOBRE_RESOLVER,
+        )
+    )
+    assert v.fallos == []
+    assert v.request_id == "abcdef00-" + PETICION[9:]
+    assert v.confirm == [S1]
+
+
+def test_d_141_solo_difieren_en_mayusculas_cuentan_como_repetidas() -> None:
+    """D-114, D-116: `Ab` y `ab` son la misma sesión."""
+    s = "abcdef00-" + S1[9:]
+    assert fallos_resolver(resolver(confirm=[s, s.upper()], release=[])) == [
+        Fallo("INVALID_REQUEST", "body.confirm.1")
+    ]
+    assert fallos_resolver(resolver(confirm=[s.upper()], release=[s])) == [
+        Fallo("INVALID_REQUEST", "body.confirm.0"),
+        Fallo("INVALID_REQUEST", "body.release.0"),
+    ]
+
+
+def test_d_141_solo_mayusculas_ascii() -> None:
+    """Ninguna otra forma se normaliza: ni otros alfabetos, ni guiones, ni llaves."""
+    v = validar(
+        mensaje(resolver(requestId="ÀB", confirm=["{" + S1 + "}"]), SOBRE_RESOLVER)
+    )
+    assert v.request_id == "Àb"
+    assert v.confirm == ["{" + S1 + "}"]

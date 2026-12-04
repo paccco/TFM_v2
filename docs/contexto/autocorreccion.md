@@ -20,6 +20,7 @@ Decisiones que lo condicionan: D-02, D-08, D-11, D-22, D-23, D-26, D-28, D-31, D
 | Modo `TOLERANT` | Si todos los fallos del intento son corregibles, se aplican las correcciones y el acto continúa. Si alguno no lo es, se registran los fallos y se pasa a reintento, sin aceptar el acto |
 | Si no se puede corregir | Reintento del turno (D-08, D-23). Solo al agotar los reintentos la sesión se aborta, con `abortReason = RETRIES_EXHAUSTED` (D-07, D-53). No existe el aborto directo |
 | Orden | El encaje del cuerpo se evalúa sobre el cuerpo tal como llega, antes de descartar campos no definidos. Si el tipo se corrige, el cuerpo se valida con el tipo corregido (D-72). Para `lastFailure` se mantiene el orden Task, sobre, cuerpo y coherencia (D-61) |
+| Varias reglas en un campo | Si un campo incumple varias reglas, los fallos se acumulan: en `STRICT`, uno por regla en la misma ruta; en `TOLERANT`, coerciones encadenadas, cada una con su R-xx (D-142). Excepción: D-137 |
 
 ## Formato de cada regla
 
