@@ -103,11 +103,13 @@ class Llamada:
 class Agente:
     """Agente A2A guionizado: por turno, o por `(turno, attempt)` si el intento tiene guion
     propio, el primer paso responde a `SendMessage` y los demás a cada `GetTask`, repitiendo el
-    último. El eco del sobre sigue D-28. La Task del intento n > 1 es `t<turno>.<n>`."""
+    último. El eco del sobre sigue D-28. La Task del intento n > 1 es `t<turno>.<n>`.
+    `tardias`: lo que responde un `GetTask` de una Task que ya no es la del intento en curso."""
 
     dsn: str
     guion: dict[Any, list[Any]]
     llamadas: list[Llamada] = field(default_factory=list)
+    tardias: dict[str, Any] = field(default_factory=dict)
     _turno: int = 0
     _intento: int = 1
     _sondeo: int = 0
@@ -135,6 +137,12 @@ class Agente:
             self._sondeo = 0
         else:
             self._sondeo += 1
+            sufijo = "" if self._intento == 1 else f".{self._intento}"
+            pedida = peticion["params"]["id"]
+            if pedida != f"t{self._turno}{sufijo}" and pedida in self.tardias:
+                return await self._responder(
+                    request.url.path, peticion["id"], metodo, self.tardias[pedida]
+                )
         pasos = self.guion.get((self._turno, self._intento)) or self.guion[self._turno]
         paso = pasos[min(self._sondeo, len(pasos) - 1)]
         return await self._responder(request.url.path, peticion["id"], metodo, paso)
@@ -794,6 +802,61 @@ def test_ac_01_19_actos_no_validos_pasan_a_reintento(
     assert s["resultado"]["lastFailure"] == {"code": primero[0], "field": primero[1]}
 
 
+def test_d_142_los_dos_fallos_de_envelope_type_van_a_retry_reason(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """D-142: «propose» del vendedor en el turno 2 incumple R-03 y R-07."""
+    guion = intentos(2, [acto("propose", oferta_json())], [acto("WITHDRAW")])
+    ent, sid, agente = preparar(dsn, agentes, guion, maxRetries=1)
+    asyncio.run(negociar(ent, sid))
+
+    _, segundo = envios_del_turno(agente, 2)
+    assert cuerpo_de(segundo)["retryReason"] == [
+        {"code": "INVALID_FORMAT", "field": "envelope.type"},
+        {"code": "ACT_NOT_ALLOWED", "field": "envelope.type"},
+    ]
+
+
+def test_ac_01_18_la_task_fallida_que_termina_tarde_no_altera_el_estado(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """AC-01-18: `t1` agota el plazo y después termina con un `WITHDRAW`; cuenta el reintento."""
+    guion = {
+        **intentos(1, [TRABAJANDO], [acto("PROPOSE", oferta_json())]),
+        2: [acto("WITHDRAW")],
+    }
+    ent, sid, agente = preparar(
+        dsn, agentes, guion, maxRetries=1, turnTimeoutSeconds=2, pollIntervalSeconds=1
+    )
+    agente.tardias = {"t1": acto("WITHDRAW")}
+    asyncio.run(negociar(ent, sid))
+
+    assert actos_aceptados(dsn) == [
+        (1, COMPRADOR, "PROPOSE", oferta(), None, "t1.2"),
+        (2, VENDEDOR, "WITHDRAW", None, None, "t2"),
+    ]
+
+
+def test_ac_03_18_el_reintento_del_turno_3_reutiliza_el_context_id_del_turno_1(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """AC-03-18 en un turno ≥ 3: el intento caído no obtuvo `contextId`, pero el del turno 1
+    sí; los dos intentos del turno 3 lo llevan."""
+    guion = {
+        1: [acto("PROPOSE", oferta_json())],
+        2: [acto("COUNTEROFFER", oferta_json("11"))],
+        (3, 1): [CAIDA],
+        (3, 2): [acto("WITHDRAW")],
+    }
+    ent, sid, agente = preparar(dsn, agentes, guion, maxRetries=1)
+    asyncio.run(negociar(ent, sid))
+
+    envios = envios_del_turno(agente, 3)
+    assert [cuerpo_de(e)["attempt"] for e in envios] == [1, 2]
+    assert [mensaje_de(e).get("contextId") for e in envios] == [f"ctx-{COMPRADOR}"] * 2
+    assert fallos_de(dsn) == [(3, 1, None, "AGENT_UNREACHABLE", "task")]
+
+
 def test_ac_01_24_error_de_transporte_en_get_task_sigue_sondeando(
     dsn: str, agentes: ServidorHttp
 ) -> None:
@@ -985,10 +1048,12 @@ def test_tolerante_guarda_el_acto_corregido_y_sus_coerciones(
         (2, 1, "t2", "ACT_BODY_MISMATCH", "body.offer", oferta(), None, "R-08"),
     ]  # fmt: skip
     assert fallos_de(dsn) == []
+    # `xmin` es la transacción que insertó la fila; el `instante` no lo prueba, porque las
+    # dos tablas lo reciben del mismo valor de Python.
     misma_transaccion = registro(
         dsn,
         "SELECT count(*) FROM coerciones c JOIN actos_aceptados a"
-        " USING (session_id, turn) WHERE c.instante = a.instante",
+        " USING (session_id, turn) WHERE c.xmin = a.xmin",
     )
     assert misma_transaccion == [(3,)]
     assert sesion(dsn)["estado"] == "HELD"

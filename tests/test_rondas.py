@@ -681,7 +681,8 @@ def test_ac_04_04_ronda_3_numera_la_siguiente(dsn: str, agentes: ServidorHttp) -
 def test_ac_04_14_request_id_desconocido_o_de_otro_comprador(
     dsn: str, agentes: ServidorHttp, otro: str
 ) -> None:
-    """AC-04-14, D-102, D-134, D-139: sin `requestId` válido, la entrada va sin él ni ronda."""
+    """AC-04-14, D-102, D-134, D-139: con un `requestId` desconocido, de otro comprador o que no
+    es UUID, la entrada va sin él ni ronda."""
     request_id, _ = primera_ronda(dsn, agentes, n=1)
     pedido = {
         "desconocida": str(uuid4()),
