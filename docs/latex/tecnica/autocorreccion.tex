@@ -41,7 +41,7 @@ La validación sigue el orden de D-61: Task, sobre, cuerpo y coherencia entre el
 
 El encaje del cuerpo con los actos se evalúa sobre el cuerpo tal como llega, antes de descartar campos no definidos (D-72). Si no, un \texttt{ACCEPT} con cuerpo \texttt{\{reason\}} se quedaría vacío al descartar \texttt{reason} y se aceptaría como acuerdo. Cuando el tipo se corrige, el resto del cuerpo se valida con el tipo ya corregido.
 
-Un mismo campo puede llevar dos correcciones. Un \texttt{"propose"} en el turno 2 se normaliza a \texttt{PROPOSE} (R-03) y después pasa a \texttt{COUNTEROFFER} (R-07).
+Un mismo campo puede llevar dos correcciones. Un \texttt{"propose"} en el turno 2 se normaliza a \texttt{PROPOSE} (R-03) y después pasa a \texttt{COUNTEROFFER} (R-07). Los dos defectos son independientes y se acumulan (D-142): en \texttt{TOLERANT} quedan dos coerciones encadenadas, cada una con su regla; en \texttt{STRICT}, dos fallos en \texttt{envelope.type} (\texttt{INVALID\_FORMAT} y \texttt{ACT\_NOT\_ALLOWED}), y los dos llegan al agente en \texttt{retryReason}. La única excepción es D-137, que se explica abajo.
 
 \section{Precisiones}
 
