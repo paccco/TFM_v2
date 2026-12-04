@@ -562,6 +562,23 @@ def test_d_136_y_d_137_un_fallo_por_ruta(
         )
 
 
+@pytest.mark.parametrize("tolerante", [False, True])
+def test_d_143_precio_con_digitos_no_ascii_no_se_corrige(tolerante: bool) -> None:
+    """D-143: «١٢,٥٠ €» es `INVALID_FORMAT` no corregible en los dos modos."""
+    t = task({"offer": oferta(unitPrice="١٢,٥٠ €")}, sobre())
+    acto = validar_en(t, 1, tolerante)
+    assert acto.fallos == [Fallo("INVALID_FORMAT", "body.offer.unitPrice")]
+    assert acto.coerciones == []
+
+
+@pytest.mark.parametrize("campo", ["deliveryDays", "paymentDays"])
+def test_d_133_cero_con_exponente_grande_vale_cero(campo: str) -> None:
+    """D-133 cuenta cifras enteras: 0E+5000 es 0, que no tiene ninguna de más."""
+    acto = validar(task({"offer": oferta(**{campo: leer("0E+5000")})}, sobre()))
+    assert acto.fallos == []
+    assert acto.oferta is not None and acto.oferta[campo] == 0
+
+
 def test_d_133_turn_textual_de_4300_cifras_no_se_corrige() -> None:
     acto = validar_en(task({"offer": oferta()}, sobre(turn="1" * 4300)), 1, True)
     assert acto.fallos == [Fallo("OUT_OF_RANGE", "envelope.turn")]

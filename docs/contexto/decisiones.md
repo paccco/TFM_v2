@@ -994,3 +994,15 @@ Decisiones tomadas al implementar CU-01 y CU-03 en `feature/turnos`.
 - **Decisión:** si `envelope.type` incumple R-03 y R-07, se acumulan: en `STRICT`, dos fallos en la ruta, y los dos van en `retryReason`; en `TOLERANT`, dos coerciones encadenadas, cada una con su R-xx. Precisa R-03 y R-07; no cambia D-137.
 - **Motivo:** son defectos independientes y la traza debe ser fiel (D-123).
 - **Descartado:** un único fallo con R-07; un criterio mixto.
+
+### D-143 · R-10 solo con dígitos ASCII
+- **Fecha:** 2026-12
+- **Decisión:** en R-10, el precio textual solo se normaliza si sus cifras son dígitos ASCII (`0`-`9`). Con otros dígitos (`"١٢,٥٠ €"`) es `INVALID_FORMAT` no corregible, en los dos modos. Precisa R-10, como D-136 hace con R-02, R-11 y R-12.
+- **Motivo:** la conversión tiene que ser determinista y no interpretar el valor (D-31), con el mismo criterio que las cadenas numéricas de D-136.
+- **Descartado:** aceptar cualquier dígito Unicode.
+
+### D-144 · Apagado del orquestador
+- **Fecha:** 2026-12
+- **Decisión:** al apagarse, el orquestador cancela la búsqueda de D-119 y todas las tareas en curso (turnos, comprobaciones, resoluciones), y espera a que terminen. Las transacciones abiertas se deshacen, y otra instancia retoma la sesión cuando caduca el arrendamiento (D-119).
+- **Motivo:** no dejar tareas sueltas que escriban en el almacén cuando la aplicación ya se ha cerrado, sin que el apagado dependa de lo que dure un turno.
+- **Descartado:** esperar a que las tareas acaben solas.

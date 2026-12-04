@@ -156,6 +156,17 @@ def test_d_119_no_toma_una_sesion_con_arrendamiento_vigente(
     assert sesion(dsn, "instancia") == ("instancia-a",)
 
 
+def test_d_119_toma_una_sesion_propia_con_arrendamiento_caducado(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """La instancia A rearranca con el mismo nombre: su sesión caducada también es pendiente."""
+    _, sid, _ = preparar(dsn, agentes, {})
+    caducar(dsn)
+    tomadas = asyncio.run(tomar_pendientes(entorno(dsn, agentes, "instancia-a")))
+    assert tomadas == [(sid, "NEGOTIATING", True)]
+    assert sesion(dsn, "arrendamiento_hasta > clock_timestamp()") == (True,)
+
+
 def test_d_63_dos_instancias_a_la_vez_toman_cada_sesion_una_sola_vez(
     dsn: str, agentes: ServidorHttp
 ) -> None:
@@ -232,6 +243,57 @@ def test_ac_01_26_y_ac_03_19_ready_reenvia_con_el_mismo_message_id(
         == enviado.peticion["params"]["message"]["messageId"]
     )
     assert sesion(dsn, "estado, instancia") == ("CLOSED", "instancia-b")
+
+
+def test_ac_01_26_ready_de_un_reintento_reenvia_el_mismo_intento(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """Caída en `READY` con `attempt` 2: B reenvía el mismo mensaje, con el mismo `attempt`,
+    `retryReason` y Task de referencia, sin abrir un tercer intento (AC-01-26, D-08, D-66)."""
+    guion = {(1, 1): [acto("WITHDRAW", '{"reason":5}')], (1, 2): [COLGADO]}
+    ent, sid, agente_a = preparar(dsn, agentes, guion, maxRetries=1)
+    cortar(ent, sid, 1)
+    assert sesion(dsn, "turn, attempt, subestado") == (1, 2, "READY")
+    enviado = agente_a.envios()[-1].peticion["params"]["message"]
+    caducar(dsn)
+    agente_b = Agente(dsn, {1: [acto("WITHDRAW")]})
+    agentes.rpc = agente_b
+
+    pasada(entorno(dsn, agentes, "instancia-b"))
+
+    reenviado = agente_b.envios()[0].peticion["params"]["message"]  # luego, los CLOSE
+    assert reenviado["messageId"] == enviado["messageId"]
+    assert reenviado["referenceTaskIds"] == ["t1"]
+    assert reenviado["parts"][0]["data"] == enviado["parts"][0]["data"]
+    assert reenviado["parts"][0]["data"]["attempt"] == 2
+    assert filas(dsn, "SELECT attempt, code FROM fallos") == [(1, "WRONG_TYPE")]
+    assert sesion(dsn, "estado, attempt") == ("CLOSED", 2)
+
+
+def test_el_turno_siguiente_a_un_reintento_empieza_en_el_intento_1(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """Tras aceptar el acto de un reintento, el turno 2 empieza en `READY` con `attempt` 1,
+    sin `inicio_intento` ni Task, y su envío no lleva nada del reintento (D-08, D-52)."""
+    guion = {
+        (1, 1): [acto("WITHDRAW", '{"reason":5}')],
+        (1, 2): [acto("PROPOSE", oferta_json())],
+        2: [COLGADO],
+    }
+    ent, sid, agente = preparar(dsn, agentes, guion, maxRetries=1)
+    cortar(ent, sid, 1)
+
+    assert sesion(dsn, "turn, attempt, subestado, inicio_intento, task_id") == (
+        2,
+        1,
+        "READY",
+        None,
+        None,
+    )
+    mensaje_2 = agente.envios()[-1].peticion["params"]["message"]
+    assert mensaje_2["parts"][0]["data"]["attempt"] == 1
+    assert "retryReason" not in mensaje_2["parts"][0]["data"]
+    assert "referenceTaskIds" not in mensaje_2
 
 
 @pytest.mark.parametrize("turno", [1, 2])
@@ -366,6 +428,32 @@ def test_ac_06_21_otra_instancia_cierra_las_resueltas_sin_esperar_a_ningun_arren
 
 def test_d_120_periodo_fijo_de_5_s() -> None:
     assert PERIODO_BUSQUEDA == 5
+
+
+def test_d_144_al_apagar_cancela_y_espera_las_tareas_en_curso(
+    dsn: str, agentes: ServidorHttp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-144: con un turno colgado en curso, al salir del lifespan no queda ninguna tarea."""
+    _, _, agente = preparar(dsn, agentes, {1: [COLGADO]})
+    caducar(dsn)
+    monkeypatch.setattr(servidor, "PERIODO_BUSQUEDA", 0.1)
+    app = crear_app(
+        entorno(dsn, agentes, "instancia-b"), {}, "http://orquestador.test/"
+    )
+    sueltas: set[asyncio.Task[Any]] = set()
+
+    async def arrancar() -> None:
+        async with app.router.lifespan_context(app):
+            for _ in range(50):
+                if agente.envios():
+                    break
+                await asyncio.sleep(0.1)
+        sueltas.update(asyncio.all_tasks() - {asyncio.current_task()})
+
+    asyncio.run(arrancar())
+
+    assert agente.envios()  # el turno estaba en curso
+    assert sueltas == set()
 
 
 def test_d_119_el_servidor_busca_al_arrancar_y_sigue_tras_una_pasada_fallida(

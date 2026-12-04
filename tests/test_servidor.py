@@ -1,5 +1,6 @@
 """Capa A2A de CU-04: el orquestador como servidor del coordinador, por HTTP real (D-87, D-127, D-128)."""
 
+import asyncio
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -7,11 +8,16 @@ from typing import Any
 import httpx
 import psycopg
 import pytest
+from a2a.server.context import ServerCallContext
+from a2a.server.routes.common import StarletteUser
+from a2a.types.a2a_pb2 import SendMessageRequest
+from google.protobuf.json_format import ParseDict
+from starlette.authentication import SimpleUser
 
 from orquestador import servidor
 from orquestador.peticiones import MEDIA_PETICION, URI_EXTENSION, origen
 from orquestador.rondas import Entorno
-from orquestador.servidor import crear_app, leer_origenes, leer_tokens
+from orquestador.servidor import Manejador, crear_app, leer_origenes, leer_tokens
 from tests.conftest import ServidorHttp, levantar
 from tests.test_cierre import AgenteCierre
 from tests.test_resolucion import sembrar as sembrar_held
@@ -507,3 +513,42 @@ def test_ac_06_17_duplicado_en_serie_devuelve_la_task_original_sin_procesarla(
 
     assert segunda == primera
     assert contar(dsn, "registro_peticiones") == antes
+
+
+def test_resolve_holds_sigue_aunque_el_coordinador_se_desconecte(
+    dsn: str, agentes: ServidorHttp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CU-06: si se cancela la petición a mitad de la resolución, esta termina igual."""
+    _, request_id, [s0, s1] = sembrar_held(dsn, agentes)
+    original = servidor.resolver
+
+    async def lenta(*a: Any) -> Any:
+        await asyncio.sleep(0.3)
+        return await original(*a)
+
+    async def sin_cerrar(*a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(servidor, "resolver", lenta)
+    monkeypatch.setattr(servidor, "cerrar_resuelta", sin_cerrar)
+    manejador = Manejador(Entorno(dsn, "instancia-a", frozenset({origen(agentes.url)})))
+    params = ParseDict(resolve_holds(request_id, [s0], [s1]), SendMessageRequest())
+    contexto = ServerCallContext(
+        user=StarletteUser(SimpleUser(COMPRADOR)),  # como lo construye el SDK
+        requested_extensions={URI_EXTENSION},
+    )
+
+    async def desconectar() -> None:
+        peticion = asyncio.create_task(manejador.on_message_send(params, contexto))
+        await asyncio.sleep(0.1)
+        peticion.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await peticion
+        while manejador._en_curso:
+            await asyncio.gather(*manejador._en_curso)
+
+    asyncio.run(desconectar())
+
+    with psycopg.connect(dsn) as c:
+        estados = [e for (e,) in c.execute("SELECT estado FROM sesiones")]
+    assert estados == ["CLOSING", "CLOSING"]

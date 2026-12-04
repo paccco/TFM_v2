@@ -170,10 +170,12 @@ def _entero(valor: Any) -> int | None:
 
 
 def _demasiado_grande(valor: Any) -> bool:
-    """D-133: 4300 cifras enteras o más. Se mira el exponente, sin convertir a entero."""
+    """D-133: 4300 cifras enteras o más. Se mira el exponente, sin convertir a entero.
+    Un cero no tiene cifras de más aunque su exponente sea grande (0E+5000 es 0)."""
     return (
         isinstance(valor, Decimal)
         and valor.is_finite()
+        and not valor.is_zero()
         and valor.adjusted() + 1 >= MAX_CIFRAS_ENTERO
     )
 
@@ -381,8 +383,10 @@ def _validar_precio(valor: Any, ruta: str, r: _Revision) -> Any:
     """D-37, R-10, R-13. En `TOLERANT`, el precio textual se normaliza; si el resultado
     incumple R-13, la ruta lleva solo ese fallo (D-137)."""
     codigo = _fallo_precio(valor)
-    if codigo == "INVALID_FORMAT" and r.tolerante:
-        normalizado = Decimal(ADORNOS_PRECIO.sub("", valor).replace(",", "."))
+    cifras = ADORNOS_PRECIO.sub("", valor) if isinstance(valor, str) else ""
+    # D-143: solo con dígitos ASCII; sin adornos, solo quedan cifras y el separador.
+    if codigo == "INVALID_FORMAT" and r.tolerante and cifras.isascii():
+        normalizado = Decimal(cifras.replace(",", "."))
         codigo_r13 = _fallo_precio(normalizado)
         if codigo_r13:
             r.fallo(codigo_r13, ruta)  # D-137

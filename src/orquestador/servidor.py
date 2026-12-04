@@ -342,7 +342,11 @@ def crear_app(entorno: Entorno, tokens: dict[str, str], url_publica: str) -> Sta
     async def ciclo(app: Starlette) -> AsyncIterator[None]:
         busqueda = asyncio.create_task(manejador.recuperar())
         yield
-        busqueda.cancel()
+        # D-144: lo abierto se deshace y otra instancia lo retoma al caducar el arrendamiento.
+        tareas = {busqueda, *manejador._en_curso}
+        for tarea in tareas:
+            tarea.cancel()
+        await asyncio.gather(*tareas, return_exceptions=True)
 
     return Starlette(
         routes=[
