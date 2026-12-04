@@ -208,7 +208,7 @@ Un fallo hace fallar el intento, que pasa a reintento o, si se agotaron, aborta 
 
 El precio es un decimal exacto (D-37). Los tipos de \texttt{a2a-sdk} guardan los números como coma flotante y perderían cifras, así que el orquestador usa su propio cliente JSON-RPC (D-130). Lee los decimales como \texttt{Decimal} y los escribe con todas sus cifras, tanto hacia el agente como en PostgreSQL.
 
-Por la misma razón, un agente hecho con el SDK envía el entero 10 como 10.0. En los campos enteros (\texttt{turn}, \texttt{quantity}, \texttt{deliveryDays} y \texttt{paymentDays}), un número con parte decimal nula vale como entero, sin coerción, y se reenvía como entero (D-132). Un entero de 4300 cifras o más es \texttt{OUT\_OF\_RANGE}: no se llega a convertir, porque eso agotaría la memoria del orquestador (D-133).
+Por la misma razón, un agente hecho con el SDK envía el entero 10 como 10.0. En los campos enteros (\texttt{turn}, \texttt{quantity}, \texttt{deliveryDays} y \texttt{paymentDays}), un número con parte decimal nula vale como entero, sin coerción, y se reenvía como entero (D-132). Un entero de 4300 cifras o más es \texttt{OUT\_OF\_RANGE}: no se llega a convertir, porque eso agotaría la memoria del orquestador (D-133). Lo que cuenta son las cifras del valor, no el exponente con el que se escribe: \texttt{0E+5000} es el entero 0.
 
 \subsection{Cabeceras y métodos}
 

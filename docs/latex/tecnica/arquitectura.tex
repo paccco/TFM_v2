@@ -70,7 +70,7 @@ Varias instancias del orquestador pueden trabajar sobre la misma base de datos. 
   \item \textbf{Versión.} Toda escritura exige que la versión del registro no haya cambiado desde la lectura. Si cambió, la escritura se rechaza y la instancia descarta su trabajo. Por ejemplo, si un \texttt{RESOLVE\_HOLDS} resuelve una sesión mientras otra instancia le envía \texttt{AGREEMENT\_HELD}, las marcas de ese envío no se escriben y no se reenvía nada (AC-05-16, AC-06-20).
 \end{itemize}
 
-Mientras sirve, cada instancia ejecuta la \textbf{búsqueda de sesiones con trabajo pendiente} (D-119): una pasada al arrancar y después una cada 5~s, una constante del código (D-120). Si una pasada falla, se registra el error y la búsqueda sigue. Cada pasada es una sola escritura condicional que toma el arrendamiento de las sesiones con trabajo pendiente cuyo arrendamiento está libre o caducado. Si dos instancias buscan a la vez, PostgreSQL vuelve a evaluar la condición sobre la fila que la otra acaba de escribir, así que cada sesión la toma una sola.
+Mientras sirve, cada instancia ejecuta la \textbf{búsqueda de sesiones con trabajo pendiente} (D-119): una pasada al arrancar y después una cada 5~s, una constante del código (D-120). Si una pasada falla, se registra el error y la búsqueda sigue. Cada pasada es una sola escritura condicional que toma el arrendamiento de las sesiones con trabajo pendiente cuyo arrendamiento está libre o caducado. Si dos instancias buscan a la vez, PostgreSQL vuelve a evaluar la condición sobre la fila que la otra acaba de escribir, así que cada sesión la toma una sola. Un índice parcial sobre el estado de las sesiones con trabajo pendiente evita que la búsqueda recorra las cerradas, que se acumulan.
 
 Cada sesión tomada sigue el mismo camino que tras un \texttt{OPEN\_ROUND}:
 
@@ -90,6 +90,8 @@ Cada sesión tomada sigue el mismo camino que tras un \texttt{OPEN\_ROUND}:
 Lo mismo vale en cualquier turno (AC-03-19). Las sesiones que resuelve un \texttt{RESOLVE\_HOLDS} quedan sin arrendamiento (D-96): si la instancia que lo aceptó cae antes de cerrarlas, otra las toma en su siguiente pasada, sin esperar a ninguna caducidad (AC-06-21).
 
 El retraso máximo en retomar una sesión tras una caída es la duración del arrendamiento más el periodo de la búsqueda: 66~s con los valores por defecto.
+
+Al apagarse, la instancia cancela la búsqueda y todo el trabajo en curso (turnos, comprobaciones, resoluciones y envíos) y espera a que termine (D-144). Una transacción abierta se deshace, y la sesión queda como estaba en su última escritura confirmada: otra instancia la retoma cuando caduca el arrendamiento, igual que tras una caída. El apagado no espera a que termine un turno; solo a los \texttt{CancelTask} ya lanzados, que tienen como plazo el del turno.
 
 \section{Tasks de las peticiones del comprador}
 

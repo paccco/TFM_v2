@@ -18,7 +18,7 @@ Las peticiones del comprador nunca se corrigen (D-89), y una respuesta sin un ac
   R-07 & \texttt{PROPOSE} o \texttt{COUNTEROFFER} en el turno que no le toca: se cambia por el otro. \\
   R-08 & \texttt{ACCEPT} que repite la oferta vigente: sigue como \texttt{ACCEPT} y la oferta se descarta. \\
   R-09 & \texttt{productId}, \texttt{unit} o \texttt{currency} ausentes o distintos: se toman de la sesión. \\
-  R-10 & Precio textual, como \texttt{"12,50 €"}: se normaliza a decimal exacto. \\
+  R-10 & Precio textual con dígitos ASCII, como \texttt{"12,50 €"}: se normaliza a decimal exacto. Con otros dígitos no se corrige (D-143). \\
   R-11, R-12 & \texttt{quantity}, \texttt{deliveryDays} o \texttt{paymentDays} como cadena numérica: se convierten a entero. \\
 \end{tabular}
 

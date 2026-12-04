@@ -59,6 +59,8 @@ ORQUESTADOR_ORIGENES_AGENTES=http://127.0.0.1:8001,
 
 El comprador debe arrancar el último: su \texttt{OPEN\_ROUND} necesita que el orquestador y la AgentCard del vendedor ya respondan. Si el orquestador rechaza la petición, el comprador termina con un error que muestra la Task rechazada.
 
+Un coordinador que reenvía una petición con el mismo \texttt{messageId}, por ejemplo tras un corte de red, recibe la Task de la original en su estado actual, y el orquestador no la procesa de nuevo (D-98). Eso vale también si la original se rechazó: para enviar una petición corregida hay que usar un \texttt{messageId} nuevo.
+
 \section{Qué se ve}
 
 En unos segundos, la sesión recorre tres turnos y acaba en \texttt{CLOSED} con \texttt{outcome = AGREEMENT}:
