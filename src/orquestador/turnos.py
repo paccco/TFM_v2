@@ -33,6 +33,7 @@ from orquestador.rondas import FIN_ARRENDAMIENTO, ORCHESTRATOR, Entorno
 
 MEDIA_CONTROL = "application/vnd.tfm.negociacion.control+json"  # D-19
 EN_CURSO = ("TASK_STATE_SUBMITTED", "TASK_STATE_WORKING")  # D-59
+ESPERA_CANCELACIONES = 5  # D-145: segundos que se esperan los `CancelTask` al apagar
 # D-23, D-60: estados finales que no son `TASK_STATE_COMPLETED`.
 FINALES = {
     "TASK_STATE_FAILED": "TASK_FAILED",

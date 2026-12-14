@@ -6,6 +6,7 @@ arrendamiento caduque solo, `caducar` lo deja vencido según el reloj de la base
 """
 
 import asyncio
+import json
 import threading
 import time
 from typing import Any
@@ -13,8 +14,10 @@ from typing import Any
 import psycopg
 import pytest
 from a2a.types.a2a_pb2 import TaskState
+from starlette.requests import Request
+from starlette.responses import Response
 
-from orquestador import servidor
+from orquestador import servidor, turnos
 from orquestador.acuerdo import avisar_acuerdo
 from orquestador.cierre import DESCARTADO, ENVIADO, FALLIDO
 from orquestador.cliente_agentes import a_json
@@ -34,7 +37,16 @@ from tests.test_rondas import (
     recibir,
     task_guardada,
 )
-from tests.test_turnos import COLGADO, TRABAJANDO, Agente, acto, oferta_json, preparar
+from tests.test_turnos import (
+    COLGADO,
+    TRABAJANDO,
+    Agente,
+    Llamada,
+    Tarea,
+    acto,
+    oferta_json,
+    preparar,
+)
 
 
 def caducar(dsn: str, donde: str = "true") -> None:
@@ -453,6 +465,57 @@ def test_d_144_al_apagar_cancela_y_espera_las_tareas_en_curso(
     asyncio.run(arrancar())
 
     assert agente.envios()  # el turno estaba en curso
+    assert sueltas == set()
+
+
+def test_d_145_espera_de_5_s() -> None:
+    assert turnos.ESPERA_CANCELACIONES == 5
+
+
+class _AgenteQueNoCancela(Agente):
+    """No responde a `CancelTask` en mucho más que la espera de D-145."""
+
+    async def __call__(self, request: Request) -> Response:
+        if json.loads(await request.body())["method"] == "CancelTask":
+            self.llamadas.append(Llamada(request.url.path, "CancelTask", {}, {}, ()))
+            await asyncio.sleep(10)
+        return await super().__call__(request)
+
+
+def test_d_145_al_apagar_los_cancel_task_se_esperan_como_mucho_la_espera(
+    dsn: str, agentes: ServidorHttp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-145: el intento 1 deja un `CancelTask` colgado (TASK_INTERRUPTED) y el 2 está en
+    curso al apagar. Aunque el plazo del turno es alto, el apagado no espera más que
+    `ESPERA_CANCELACIONES` y no deja tareas sueltas."""
+    guion = {(1, 1): [Tarea("TASK_STATE_INPUT_REQUIRED")], 1: [COLGADO]}
+    preparar(dsn, agentes, guion, maxRetries=1, turnTimeoutSeconds=60)
+    agente = _AgenteQueNoCancela(dsn, guion)
+    agentes.rpc = agente
+    caducar(dsn)
+    monkeypatch.setattr(servidor, "PERIODO_BUSQUEDA", 0.1)
+    monkeypatch.setattr(turnos, "ESPERA_CANCELACIONES", 1)
+    app = crear_app(
+        entorno(dsn, agentes, "instancia-b"), {}, "http://orquestador.test/"
+    )
+    sueltas: set[asyncio.Task[Any]] = set()
+    duracion = 0.0
+
+    async def arrancar() -> None:
+        nonlocal duracion
+        async with app.router.lifespan_context(app):
+            for _ in range(50):
+                if len(agente.envios()) == 2 and "CancelTask" in agente.metodos():
+                    break
+                await asyncio.sleep(0.1)
+            inicio = time.monotonic()
+        duracion = time.monotonic() - inicio
+        sueltas.update(asyncio.all_tasks() - {asyncio.current_task()})
+
+    asyncio.run(arrancar())
+
+    assert len(agente.envios()) == 2 and "CancelTask" in agente.metodos()
+    assert 1 <= duracion < 3
     assert sueltas == set()
 
 
