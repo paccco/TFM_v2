@@ -544,8 +544,8 @@ def test_resolve_holds_sigue_aunque_el_coordinador_se_desconecte(
         peticion.cancel()
         with pytest.raises(asyncio.CancelledError):
             await peticion
-        while manejador._en_curso:
-            await asyncio.gather(*manejador._en_curso)
+        while manejador.en_curso:
+            await asyncio.gather(*manejador.en_curso)
 
     asyncio.run(desconectar())
 

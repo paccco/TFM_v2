@@ -64,8 +64,8 @@ def pasada(ent: Entorno) -> None:
         manejador = Manejador(ent)
         await manejador.pasada()
         # Las tareas lanzan otras (comprobar → negociar): se espera hasta que no quede ninguna.
-        while manejador._en_curso:
-            await asyncio.gather(*manejador._en_curso)
+        while manejador.en_curso:
+            await asyncio.gather(*manejador.en_curso)
 
     asyncio.run(completa())
 

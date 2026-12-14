@@ -83,7 +83,8 @@ class Manejador(RequestHandler):
 
     def __init__(self, entorno: Entorno) -> None:
         self._entorno = entorno
-        self._en_curso: set[asyncio.Task[Any]] = set()
+        # Público: `crear_app` cancela estas tareas al apagar (D-144).
+        self.en_curso: set[asyncio.Task[Any]] = set()
 
     async def on_message_send(
         self, params: SendMessageRequest, context: ServerCallContext
@@ -210,8 +211,8 @@ class Manejador(RequestHandler):
     def _lanzar[T](self, trabajo: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
         """Guarda la referencia mientras dura, para que no se pierda la tarea."""
         tarea = asyncio.create_task(trabajo)
-        self._en_curso.add(tarea)
-        tarea.add_done_callback(self._en_curso.discard)
+        self.en_curso.add(tarea)
+        tarea.add_done_callback(self.en_curso.discard)
         return tarea
 
     async def on_get_task(
@@ -343,7 +344,7 @@ def crear_app(entorno: Entorno, tokens: dict[str, str], url_publica: str) -> Sta
         busqueda = asyncio.create_task(manejador.recuperar())
         yield
         # D-144: lo abierto se deshace y otra instancia lo retoma al caducar el arrendamiento.
-        tareas = {busqueda, *manejador._en_curso}
+        tareas = {busqueda, *manejador.en_curso}
         for tarea in tareas:
             tarea.cancel()
         await asyncio.gather(*tareas, return_exceptions=True)
