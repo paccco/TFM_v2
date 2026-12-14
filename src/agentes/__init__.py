@@ -56,12 +56,20 @@ def oferta(fijos: dict[str, Any], precio: float) -> dict[str, Any]:
 
 
 class Ejecutor(AgentExecutor):
+    """Ejecutor A2A de un agente de prueba (D-75, D-80): la estrategia responde a los
+    `TURN_REQUEST` y el aviso recibe `AGREEMENT_HELD` y `SESSION_CLOSE`."""
+
     def __init__(self, party_id: str, estrategia: Estrategia, aviso: Aviso) -> None:
+        """`party_id` va como `sender` en el eco de cada acto; `estrategia` elige el acto
+        de cada turno; `aviso` recibe los mensajes que no piden acto."""
         self._party_id = party_id
         self._estrategia = estrategia
         self._aviso = aviso
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
+        """`TURN_REQUEST`: Task completada con el acto en un Artifact y el eco de
+        `sessionId` y `turn` (D-28). Otro tipo: se pasa al aviso y la Task se completa sin
+        Artifact (D-64, D-85)."""
         assert context.message is not None and context.task_id and context.context_id
         sobre = MessageToDict(context.message.metadata)[URI_EXTENSION]
         datos = MessageToDict(context.message.parts[0].data)
@@ -93,7 +101,8 @@ class Ejecutor(AgentExecutor):
         await updater.complete()
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
-        return None
+        """No hace nada: `execute` responde enseguida y no queda trabajo que cortar. El
+        orquestador ya descarta las respuestas tardías por `taskId` (D-52, D-145)."""
 
 
 def servidor(prefijo: str, ejecutor: Ejecutor) -> uvicorn.Server:
