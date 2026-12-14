@@ -18,6 +18,7 @@ para que acabe sin acuerdo; con la primera en `HELD`, ronda 2 solo con la segund
 """
 
 import asyncio
+import logging
 import os
 from collections.abc import Callable
 from typing import Any
@@ -31,6 +32,8 @@ from google.protobuf.struct_pb2 import Value
 
 from agentes import Ejecutor, oferta, servidor
 from orquestador.peticiones import MEDIA_PETICION, URI_EXTENSION
+
+logger = logging.getLogger(__name__)
 
 PRECIO_APERTURA = 10.0
 RETIRADA_TURNO = int(os.environ.get("COMPRADOR_RETIRADA_TURNO", "0"))
@@ -131,12 +134,16 @@ class Coordinador:
             tarea.add_done_callback(self._confirmaciones.discard)
 
     async def _confirmar(self, session_id: str) -> None:
-        await asyncio.sleep(ESPERA_APROBACION)
-        await self._abierta.wait()
-        await self._pedir(
-            "RESOLVE_HOLDS",
-            {"requestId": self._request_id, "confirm": [session_id], "release": []},
-        )
+        """Nadie espera esta tarea: si falla, el error se registra para que no se pierda."""
+        try:
+            await asyncio.sleep(ESPERA_APROBACION)
+            await self._abierta.wait()
+            await self._pedir(
+                "RESOLVE_HOLDS",
+                {"requestId": self._request_id, "confirm": [session_id], "release": []},
+            )
+        except Exception:
+            logger.exception("Fallo al confirmar la sesión %s", session_id)
 
     async def _pedir(self, tipo: str, cuerpo: dict[str, Any]) -> dict[str, Any]:
         """Petición del comprador (D-103): sobre sin `sessionId` ni `turn` (D-93)."""
@@ -147,10 +154,13 @@ class Coordinador:
         valor = Value()
         ParseDict(cuerpo, valor)
         mensaje.parts.append(Part(data=valor, media_type=MEDIA_PETICION))
+        task = None
         async for respuesta in self._cliente.send_message(
             SendMessageRequest(message=mensaje)
         ):
             task = respuesta.task
+        if task is None:
+            raise RuntimeError(f"{tipo} sin Task en la respuesta")
         if task.status.state != TaskState.TASK_STATE_COMPLETED:
             raise RuntimeError(f"{tipo} no completado: {MessageToDict(task.status)}")
         return MessageToDict(task.artifacts[0].parts[0].data)
