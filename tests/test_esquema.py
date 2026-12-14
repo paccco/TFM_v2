@@ -14,15 +14,18 @@ def plan(dsn: str, consulta: str) -> str:
 @pytest.mark.parametrize(
     ("indice", "consulta"),
     [
-        # Búsqueda de D-119 (`recuperacion.py`), con el reloj en lugar de la CTE `r`.
+        # Búsqueda de D-119 (`recuperacion.py`), con su CTE `r`: `r.ahora` llega por un join.
         (
             "sesiones_pendientes",
-            """SELECT session_id FROM sesiones
-            WHERE (instancia IS NULL OR arrendamiento_hasta <= clock_timestamp())
+            """WITH r AS (SELECT clock_timestamp() AS ahora)
+            UPDATE sesiones SET version = version + 1, instancia = 'i1'
+            FROM r
+            WHERE (instancia IS NULL OR arrendamiento_hasta <= r.ahora)
               AND (estado IN ('CREATED', 'NEGOTIATING', 'CLOSING')
                    OR (estado = 'HELD'
                        AND envios_agreement @? '$.* ? (@ == "PENDIENTE")'
-                       AND held_until > clock_timestamp()))""",
+                       AND held_until > r.ahora))
+            RETURNING session_id""",
         ),
         # Task original de los flujos 2a y 6b (`rondas.task_original`).
         (
