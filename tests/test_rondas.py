@@ -4,6 +4,7 @@ PostgreSQL y servidor HTTP reales; solo se prueba lo que queda escrito y lo que 
 """
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -558,6 +559,23 @@ def test_ac_04_19_dos_copias_a_la_vez_crean_una_sola_ronda(
     assert filas(dsn, "SELECT count(*) FROM peticiones") == [(1,)]
     assert filas(dsn, "SELECT count(*) FROM sesiones") == [(1,)]
     assert filas(dsn, "SELECT count(*) FROM registro_peticiones") == [(1,)]
+
+
+def test_flujo_6b_sin_task_original_lanza_runtime_error(
+    dsn: str, agentes: ServidorHttp
+) -> None:
+    """Flujo 6b, D-98: si el índice de duplicados choca pero no hay Task original, no se
+    inventa una respuesta: RuntimeError con el messageId."""
+    ent = entorno(dsn, agentes)
+    m = mensaje(config(agentes))
+    validada = validar_peticion(m, {URI_EXTENSION}, COMPRADOR, ent.origenes)
+    # El diag de psycopg no se puede construir a mano; basta con su constraint_name.
+    error = SimpleNamespace(
+        diag=SimpleNamespace(constraint_name=rondas.INDICE_DUPLICADOS)
+    )
+
+    with pytest.raises(RuntimeError, match=m.message_id):
+        asyncio.run(rondas.recepcion_original(ent, error, validada, m))  # type: ignore[arg-type]
 
 
 def test_ac_04_06_el_unico_tiempo_maximo_es_turn_timeout(
