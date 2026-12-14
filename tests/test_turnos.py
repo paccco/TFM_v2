@@ -822,7 +822,8 @@ def test_ac_01_18_la_task_fallida_que_termina_tarde_no_altera_el_estado(
 ) -> None:
     """AC-01-18: `t1` agota el plazo y después termina con un `WITHDRAW`; cuenta el reintento."""
     guion = {
-        **intentos(1, [TRABAJANDO], [acto("PROPOSE", oferta_json())]),
+        # El intento 2 se sondea una vez, para que haya `GetTask` después del reintento.
+        **intentos(1, [TRABAJANDO], [TRABAJANDO, acto("PROPOSE", oferta_json())]),
         2: [acto("WITHDRAW")],
     }
     ent, sid, agente = preparar(
@@ -831,6 +832,16 @@ def test_ac_01_18_la_task_fallida_que_termina_tarde_no_altera_el_estado(
     agente.tardias = {"t1": acto("WITHDRAW")}
     asyncio.run(negociar(ent, sid))
 
+    # Primera mitad del AC: tras el envío del intento 2, `t1` no se vuelve a consultar.
+    reintento = [
+        i for i, ll in enumerate(agente.llamadas) if ll.metodo == "SendMessage"
+    ][1]
+    consultadas = [
+        [ll.peticion["params"]["id"] for ll in tramo if ll.metodo == "GetTask"]
+        for tramo in (agente.llamadas[:reintento], agente.llamadas[reintento:])
+    ]
+    assert "t1" in consultadas[0]
+    assert "t1" not in consultadas[1]
     assert actos_aceptados(dsn) == [
         (1, COMPRADOR, "PROPOSE", oferta(), None, "t1.2"),
         (2, VENDEDOR, "WITHDRAW", None, None, "t2"),
