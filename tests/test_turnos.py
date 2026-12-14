@@ -841,6 +841,8 @@ def test_ac_01_18_la_task_fallida_que_termina_tarde_no_altera_el_estado(
         for tramo in (agente.llamadas[:reintento], agente.llamadas[reintento:])
     ]
     assert "t1" in consultadas[0]
+    # Sin sondeo tras el reintento, la aserción siguiente no probaría nada.
+    assert "t1.2" in consultadas[1]
     assert "t1" not in consultadas[1]
     assert actos_aceptados(dsn) == [
         (1, COMPRADOR, "PROPOSE", oferta(), None, "t1.2"),
