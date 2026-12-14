@@ -33,6 +33,7 @@ from orquestador.rondas import FIN_ARRENDAMIENTO, ORCHESTRATOR, Entorno
 
 MEDIA_CONTROL = "application/vnd.tfm.negociacion.control+json"  # D-19
 EN_CURSO = ("TASK_STATE_SUBMITTED", "TASK_STATE_WORKING")  # D-59
+ESPERA_CANCELACIONES = 5  # D-145: segundos que se esperan los `CancelTask` al apagar
 # D-23, D-60: estados finales que no son `TASK_STATE_COMPLETED`.
 FINALES = {
     "TASK_STATE_FAILED": "TASK_FAILED",
@@ -86,14 +87,27 @@ async def conexion_exacta(dsn: str) -> psycopg.AsyncConnection[Any]:
 
 async def negociar(entorno: Entorno, session_id: str) -> None:
     """Repite turnos mientras la sesión siga en `NEGOTIATING` con el arrendamiento de esta
-    instancia. Los `CancelTask` se lanzan sin esperarlos y se recogen al final (D-52, D-60)."""
+    instancia. Los `CancelTask` se lanzan sin esperarlos y se recogen al final (D-52, D-60);
+    si se apaga (se cancela esta tarea, D-144) antes o durante esa espera, como mucho
+    `ESPERA_CANCELACIONES` desde ese momento (D-145)."""
     cancelaciones: list[asyncio.Task[None]] = []
     async with httpx.AsyncClient(follow_redirects=False, timeout=None) as cliente:
         try:
             while await _turno(entorno, cliente, session_id, cancelaciones):
                 pass
         finally:
-            await asyncio.gather(*cancelaciones, return_exceptions=True)
+            espera = asyncio.gather(*cancelaciones, return_exceptions=True)
+            try:
+                if not asyncio.current_task().cancelling():
+                    # `shield`: si llega el apagado, no corta los `CancelTask` todavía.
+                    await asyncio.shield(espera)
+            finally:
+                try:
+                    # Al vencer, `gather` cancela los que quedan y espera a que terminen.
+                    async with asyncio.timeout(ESPERA_CANCELACIONES):
+                        await espera
+                except TimeoutError:
+                    pass
 
 
 async def _turno(

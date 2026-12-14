@@ -1006,3 +1006,10 @@ Decisiones tomadas al implementar CU-01 y CU-03 en `feature/turnos`.
 - **Decisión:** al apagarse, el orquestador cancela la búsqueda de D-119 y todas las tareas en curso (turnos, comprobaciones, resoluciones), y espera a que terminen. Las transacciones abiertas se deshacen, y otra instancia retoma la sesión cuando caduca el arrendamiento (D-119).
 - **Motivo:** no dejar tareas sueltas que escriban en el almacén cuando la aplicación ya se ha cerrado, sin que el apagado dependa de lo que dure un turno.
 - **Descartado:** esperar a que las tareas acaben solas.
+- **Precisada por D-145.**
+
+### D-145 · Espera de los `CancelTask` al apagar
+- **Fecha:** 2026-12
+- **Decisión:** al apagarse (D-144), los `CancelTask` ya lanzados (D-52, D-60) se esperan como mucho 5 s, una constante del código; los que no han terminado se cortan. Fuera del apagado se siguen esperando con el plazo del turno. Precisa D-144.
+- **Motivo:** que el apagado dure poco y se pueda prever. Un `CancelTask` perdido solo deja trabajo inútil en el agente: las respuestas tardías ya se descartan por `taskId` (D-52, AC-01-18).
+- **Descartado:** esperar hasta el plazo del turno, que puede alargar el apagado hasta 60 s; cortarlos sin esperar.

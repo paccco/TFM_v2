@@ -6,6 +6,7 @@ arrendamiento caduque solo, `caducar` lo deja vencido según el reloj de la base
 """
 
 import asyncio
+import json
 import threading
 import time
 from typing import Any
@@ -13,8 +14,10 @@ from typing import Any
 import psycopg
 import pytest
 from a2a.types.a2a_pb2 import TaskState
+from starlette.requests import Request
+from starlette.responses import Response
 
-from orquestador import servidor
+from orquestador import servidor, turnos
 from orquestador.acuerdo import avisar_acuerdo
 from orquestador.cierre import DESCARTADO, ENVIADO, FALLIDO
 from orquestador.cliente_agentes import a_json
@@ -34,7 +37,16 @@ from tests.test_rondas import (
     recibir,
     task_guardada,
 )
-from tests.test_turnos import COLGADO, TRABAJANDO, Agente, acto, oferta_json, preparar
+from tests.test_turnos import (
+    COLGADO,
+    TRABAJANDO,
+    Agente,
+    Llamada,
+    Tarea,
+    acto,
+    oferta_json,
+    preparar,
+)
 
 
 def caducar(dsn: str, donde: str = "true") -> None:
@@ -454,6 +466,130 @@ def test_d_144_al_apagar_cancela_y_espera_las_tareas_en_curso(
 
     assert agente.envios()  # el turno estaba en curso
     assert sueltas == set()
+
+
+class _AgenteQueNoCancela(Agente):
+    """Tarda `retraso` segundos en responder a `CancelTask`."""
+
+    retraso = 10.0  # mucho más que la espera de D-145
+
+    async def __call__(self, request: Request) -> Response:
+        if json.loads(await request.body())["method"] == "CancelTask":
+            self.llamadas.append(Llamada(request.url.path, "CancelTask", {}, {}, ()))
+            await asyncio.sleep(self.retraso)
+        return await super().__call__(request)
+
+
+def vigilar_cancelaciones(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Anota qué tareas terminan canceladas: cada `CancelTask` y `negociar`."""
+    canceladas: list[str] = []
+
+    def vigilar(nombre: str, funcion: Any) -> Any:
+        async def vigilada(*args: Any) -> None:
+            try:
+                await funcion(*args)
+            except asyncio.CancelledError:
+                canceladas.append(nombre)
+                raise
+
+        return vigilada
+
+    monkeypatch.setattr(turnos, "_cancelar", vigilar("CancelTask", turnos._cancelar))
+    monkeypatch.setattr(servidor, "negociar", vigilar("negociar", servidor.negociar))
+    return canceladas
+
+
+@pytest.mark.parametrize(
+    ("guion", "reintentos", "en_curso"),
+    [
+        pytest.param(
+            {(1, 1): [Tarea("TASK_STATE_INPUT_REQUIRED")], 1: [COLGADO]},
+            1,
+            True,
+            id="durante-un-turno",
+        ),
+        pytest.param(
+            {1: [Tarea("TASK_STATE_INPUT_REQUIRED")]},
+            0,
+            False,
+            id="tras-el-ultimo-turno",
+        ),
+    ],
+)
+def test_d_145_al_apagar_los_cancel_task_se_esperan_como_mucho_la_espera(
+    dsn: str,
+    agentes: ServidorHttp,
+    monkeypatch: pytest.MonkeyPatch,
+    guion: dict[Any, list[Any]],
+    reintentos: int,
+    en_curso: bool,
+) -> None:
+    """D-145: el intento 1 deja un `CancelTask` colgado (TASK_INTERRUPTED). Al apagar, o hay
+    un intento 2 en curso, o la sesión ya ha terminado y `negociar` solo espera ese
+    `CancelTask`. En los dos casos, aunque el plazo del turno es alto, el apagado lo espera
+    `ESPERA_CANCELACIONES` (5 s; aquí 1 s), ni más ni menos: después lo corta, `negociar`
+    termina cancelada y no quedan tareas sueltas."""
+    assert turnos.ESPERA_CANCELACIONES == 5
+    preparar(dsn, agentes, guion, maxRetries=reintentos, turnTimeoutSeconds=60)
+    agente = _AgenteQueNoCancela(dsn, guion)
+    agentes.rpc = agente
+    caducar(dsn)
+    monkeypatch.setattr(servidor, "PERIODO_BUSQUEDA", 0.1)
+    monkeypatch.setattr(turnos, "ESPERA_CANCELACIONES", 1)
+    canceladas = vigilar_cancelaciones(monkeypatch)
+    app = crear_app(
+        entorno(dsn, agentes, "instancia-b"), {}, "http://orquestador.test/"
+    )
+    sueltas: set[asyncio.Task[Any]] = set()
+    duracion = 0.0
+
+    def listo() -> bool:
+        if "CancelTask" not in agente.metodos():
+            return False
+        if en_curso:
+            return len(agente.envios()) == 2
+        return sesion(dsn, "estado") != ("NEGOTIATING",)
+
+    async def arrancar() -> None:
+        nonlocal duracion
+        async with app.router.lifespan_context(app):
+            for _ in range(100):
+                if listo():
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                raise AssertionError("no se llegó al punto de apagar en 10 s")
+            inicio = time.monotonic()
+        duracion = time.monotonic() - inicio
+        sueltas.update(asyncio.all_tasks() - {asyncio.current_task()})
+
+    asyncio.run(arrancar())
+
+    # Sin D-145 duraría lo que tarda el `CancelTask` (10 s) o nada.
+    assert 1 <= duracion < 5
+    assert sorted(canceladas) == ["CancelTask", "negociar"]
+    assert sueltas == set()
+
+
+def test_d_145_fuera_del_apagado_un_cancel_task_se_espera_mas_de_la_espera(
+    dsn: str, agentes: ServidorHttp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-145, D-52, D-60: sin apagado, `negociar` espera el `CancelTask` hasta que responde,
+    aunque tarde más que `ESPERA_CANCELACIONES`, y no lo corta."""
+    guion = {1: [Tarea("TASK_STATE_INPUT_REQUIRED")]}
+    ent, sid, _ = preparar(dsn, agentes, guion, turnTimeoutSeconds=60)
+    agente = _AgenteQueNoCancela(dsn, guion)
+    agente.retraso = 1.5
+    agentes.rpc = agente
+    monkeypatch.setattr(turnos, "ESPERA_CANCELACIONES", 0.5)
+    canceladas = vigilar_cancelaciones(monkeypatch)
+    inicio = time.monotonic()
+
+    asyncio.run(negociar(ent, sid))
+
+    assert "CancelTask" in agente.metodos()
+    assert time.monotonic() - inicio >= 1.5
+    assert canceladas == []
 
 
 def test_d_119_el_servidor_busca_al_arrancar_y_sigue_tras_una_pasada_fallida(

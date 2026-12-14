@@ -91,7 +91,7 @@ Lo mismo vale en cualquier turno (AC-03-19). Las sesiones que resuelve un \textt
 
 El retraso máximo en retomar una sesión tras una caída es la duración del arrendamiento más el periodo de la búsqueda: 66~s con los valores por defecto.
 
-Al apagarse, la instancia cancela la búsqueda y todo el trabajo en curso (turnos, comprobaciones, resoluciones y envíos) y espera a que termine (D-144). Una transacción abierta se deshace, y la sesión queda como estaba en su última escritura confirmada: otra instancia la retoma cuando caduca el arrendamiento, igual que tras una caída. El apagado no espera a que termine un turno; solo a los \texttt{CancelTask} ya lanzados, que tienen como plazo el del turno.
+Al apagarse, la instancia cancela la búsqueda y todo el trabajo en curso (turnos, comprobaciones, resoluciones y envíos) y espera a que termine (D-144). Una transacción abierta se deshace, y la sesión queda como estaba en su última escritura confirmada: otra instancia la retoma cuando caduca el arrendamiento, igual que tras una caída. El apagado no espera a que termine un turno; solo a los \texttt{CancelTask} ya lanzados, y como mucho 5~s: los que no han terminado se cortan (D-145). Un \texttt{CancelTask} cortado solo deja trabajo inútil en el agente, porque las respuestas tardías se descartan por su \texttt{taskId}.
 
 \section{Tasks de las peticiones del comprador}
 
