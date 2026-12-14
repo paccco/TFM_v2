@@ -1,5 +1,6 @@
 """Índices de `esquema.sql`: el planificador puede usarlos en las consultas para las que se
-crearon. Con `enable_seqscan = off`, un índice utilizable aparece en el plan."""
+crearon. Con `enable_seqscan = off`, un índice utilizable aparece en el plan. Prueba que el
+índice es utilizable, no que el planificador lo elija siempre con los datos de producción."""
 
 import psycopg
 import pytest
@@ -30,7 +31,7 @@ def plan(dsn: str, consulta: str) -> str:
         # Task original de los flujos 2a y 6b (`rondas.task_original`).
         (
             "registro_peticiones_sender",
-            """SELECT task_id FROM registro_peticiones r
+            """SELECT t.datos FROM registro_peticiones r JOIN tareas t USING (task_id)
             WHERE r.sender = 'comprador' AND r.identidad = r.sender
               AND r.message_id = 'm1'""",
         ),
