@@ -482,14 +482,36 @@ class _AgenteQueNoCancela(Agente):
         return await super().__call__(request)
 
 
+@pytest.mark.parametrize(
+    ("guion", "reintentos", "en_curso"),
+    [
+        pytest.param(
+            {(1, 1): [Tarea("TASK_STATE_INPUT_REQUIRED")], 1: [COLGADO]},
+            1,
+            True,
+            id="durante-un-turno",
+        ),
+        pytest.param(
+            {1: [Tarea("TASK_STATE_INPUT_REQUIRED")]},
+            0,
+            False,
+            id="tras-el-ultimo-turno",
+        ),
+    ],
+)
 def test_d_145_al_apagar_los_cancel_task_se_esperan_como_mucho_la_espera(
-    dsn: str, agentes: ServidorHttp, monkeypatch: pytest.MonkeyPatch
+    dsn: str,
+    agentes: ServidorHttp,
+    monkeypatch: pytest.MonkeyPatch,
+    guion: dict[Any, list[Any]],
+    reintentos: int,
+    en_curso: bool,
 ) -> None:
-    """D-145: el intento 1 deja un `CancelTask` colgado (TASK_INTERRUPTED) y el 2 está en
-    curso al apagar. Aunque el plazo del turno es alto, el apagado no espera más que
-    `ESPERA_CANCELACIONES` y no deja tareas sueltas."""
-    guion = {(1, 1): [Tarea("TASK_STATE_INPUT_REQUIRED")], 1: [COLGADO]}
-    preparar(dsn, agentes, guion, maxRetries=1, turnTimeoutSeconds=60)
+    """D-145: el intento 1 deja un `CancelTask` colgado (TASK_INTERRUPTED). Al apagar, o hay
+    un intento 2 en curso, o la sesión ya ha terminado y `negociar` solo espera ese
+    `CancelTask`. En los dos casos, aunque el plazo del turno es alto, el apagado lo espera
+    `ESPERA_CANCELACIONES`, ni más ni menos, y no deja tareas sueltas."""
+    preparar(dsn, agentes, guion, maxRetries=reintentos, turnTimeoutSeconds=60)
     agente = _AgenteQueNoCancela(dsn, guion)
     agentes.rpc = agente
     caducar(dsn)
@@ -501,11 +523,18 @@ def test_d_145_al_apagar_los_cancel_task_se_esperan_como_mucho_la_espera(
     sueltas: set[asyncio.Task[Any]] = set()
     duracion = 0.0
 
+    def listo() -> bool:
+        if "CancelTask" not in agente.metodos():
+            return False
+        if en_curso:
+            return len(agente.envios()) == 2
+        return sesion(dsn, "estado") != ("NEGOTIATING",)
+
     async def arrancar() -> None:
         nonlocal duracion
         async with app.router.lifespan_context(app):
             for _ in range(50):
-                if len(agente.envios()) == 2 and "CancelTask" in agente.metodos():
+                if listo():
                     break
                 await asyncio.sleep(0.1)
             inicio = time.monotonic()
@@ -514,7 +543,7 @@ def test_d_145_al_apagar_los_cancel_task_se_esperan_como_mucho_la_espera(
 
     asyncio.run(arrancar())
 
-    assert len(agente.envios()) == 2 and "CancelTask" in agente.metodos()
+    assert listo()
     assert 1 <= duracion < 3
     assert sueltas == set()
 
