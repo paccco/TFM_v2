@@ -37,6 +37,9 @@ def test_confirmar_fallida_queda_registrada(
 ) -> None:
     """D-64: la confirmación va aparte del aviso; si falla, el error queda registrado."""
     monkeypatch.setattr(comprador, "ESPERA_APROBACION", 0.0)
+    # Se leen del entorno al importar; con otros valores `aviso` no confirma.
+    monkeypatch.setattr(comprador, "PLAZO", None)
+    monkeypatch.setattr(comprador, "PARTIDAS", 1)
     coordinador = Coordinador(ClienteFalso(ConnectionError("caído")), "comprador-1")  # type: ignore[arg-type]
 
     async def avisar_y_esperar() -> None:
