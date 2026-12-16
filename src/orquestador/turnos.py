@@ -4,12 +4,12 @@ Cada punto de espera queda en PostgreSQL (D-04): `READY` antes de `SendMessage`,
 `AWAITING_TASK` mientras se sondea. Cada transición es una escritura condicional por versión
 y por arrendamiento (D-63); si falla, la instancia descarta su trabajo.
 
-En v0.1.0 toda sesión es `STRICT` con `maxRetries = 0` (`roadmap.md`, H1), así que el primer
-fallo de un intento agota los reintentos y la sesión pasa a `CLOSING` con `ABORTED`.
+Un intento fallido vuelve a `READY` con `attempt + 1` mientras `attempt − 1 < maxRetries`;
+después, la sesión pasa a `CLOSING` con `ABORTED` (D-07, D-08, D-51, D-53).
 """
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
@@ -18,7 +18,7 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb, set_json_loads
 
-from orquestador.actos import CON_OFERTA, texto_seguro, validar_acto
+from orquestador.actos import CON_OFERTA, Acto, texto_seguro, validar_acto
 from orquestador.almacen import conectar
 from orquestador.cliente_agentes import (
     TASK_NOT_FOUND,
@@ -33,6 +33,7 @@ from orquestador.rondas import FIN_ARRENDAMIENTO, ORCHESTRATOR, Entorno
 
 MEDIA_CONTROL = "application/vnd.tfm.negociacion.control+json"  # D-19
 EN_CURSO = ("TASK_STATE_SUBMITTED", "TASK_STATE_WORKING")  # D-59
+ESPERA_CANCELACIONES = 5  # D-145: segundos que se esperan los `CancelTask` al apagar
 # D-23, D-60: estados finales que no son `TASK_STATE_COMPLETED`.
 FINALES = {
     "TASK_STATE_FAILED": "TASK_FAILED",
@@ -51,12 +52,16 @@ class _Sesion:
     config: dict[str, Any]
     subestado: str
     turn: int
+    attempt: int
     message_id: str
     urls: dict[str, str]
     context_ids: dict[str, str]
     task_id: str | None
     inicio: datetime
     oferta_vigente: dict[str, Any] | None
+    # `maquina-estados.md` §2: en un reintento, fallos y Task del intento anterior.
+    retry_reason: list[dict[str, str]] = field(default_factory=list)
+    task_previa: str | None = None
 
     @property
     def parte(self) -> str:
@@ -82,14 +87,27 @@ async def conexion_exacta(dsn: str) -> psycopg.AsyncConnection[Any]:
 
 async def negociar(entorno: Entorno, session_id: str) -> None:
     """Repite turnos mientras la sesión siga en `NEGOTIATING` con el arrendamiento de esta
-    instancia. Los `CancelTask` se lanzan sin esperarlos y se recogen al final (D-52, D-60)."""
+    instancia. Los `CancelTask` se lanzan sin esperarlos y se recogen al final (D-52, D-60);
+    si se apaga (se cancela esta tarea, D-144) antes o durante esa espera, como mucho
+    `ESPERA_CANCELACIONES` desde ese momento (D-145)."""
     cancelaciones: list[asyncio.Task[None]] = []
     async with httpx.AsyncClient(follow_redirects=False, timeout=None) as cliente:
         try:
             while await _turno(entorno, cliente, session_id, cancelaciones):
                 pass
         finally:
-            await asyncio.gather(*cancelaciones, return_exceptions=True)
+            espera = asyncio.gather(*cancelaciones, return_exceptions=True)
+            try:
+                if not asyncio.current_task().cancelling():
+                    # `shield`: si llega el apagado, no corta los `CancelTask` todavía.
+                    await asyncio.shield(espera)
+            finally:
+                try:
+                    # Al vencer, `gather` cancela los que quedan y espera a que terminen.
+                    async with asyncio.timeout(ESPERA_CANCELACIONES):
+                        await espera
+                except TimeoutError:
+                    pass
 
 
 async def _turno(
@@ -168,11 +186,18 @@ async def _turno(
         cancelar(s.task_id)
         return await _resolver(entorno, s, s.task_id, Fallo("TASK_INTERRUPTED", "task"))
     # Pasos 6 a 9.
-    acto = validar_acto(task, s.session_id, s.turn, s.parte, s.config["fixedTerms"])
-    if acto.fallos:
+    acto = validar_acto(
+        task,
+        s.session_id,
+        s.turn,
+        s.parte,
+        s.config["fixedTerms"],
+        s.oferta_vigente,
+        s.config["validationMode"] == "TOLERANT",
+    )
+    if acto.tipo is None:
         return await _resolver(entorno, s, s.task_id, *acto.fallos)
-    assert acto.tipo is not None  # sin fallos, el acto tiene tipo
-    return await _aceptar(entorno, s, acto.tipo, acto.oferta, acto.reason)
+    return await _aceptar(entorno, s, acto)
 
 
 def _estado(task: Any) -> Any:
@@ -202,11 +227,13 @@ def _peticion(s: _Sesion) -> dict[str, Any]:
             else ["COUNTEROFFER", "ACCEPT", "WITHDRAW"]
         ),
         "turnsLeft": config["maxTurns"] - s.turn + 1,
-        "attempt": 1,
+        "attempt": s.attempt,
     }
     if s.turn > 1:
         cuerpo["lastOffer"] = s.oferta_vigente
-    return envio_de_control(
+    if s.retry_reason:  # D-48, D-50
+        cuerpo["retryReason"] = s.retry_reason
+    params = envio_de_control(
         s.session_id,
         s.turn,
         "TURN_REQUEST",
@@ -216,6 +243,9 @@ def _peticion(s: _Sesion) -> dict[str, Any]:
             s.parte
         ),  # D-20: sin `contextId` en el primer turno de cada parte
     )
+    if s.task_previa is not None:  # D-08: solo si el intento anterior tuvo Task
+        params["message"]["referenceTaskIds"] = [s.task_previa]
+    return params
 
 
 def envio_de_control(
@@ -254,14 +284,28 @@ async def _tomar(entorno: Entorno, session_id: str) -> _Sesion | None:
             UPDATE sesiones
             SET version = version + 1, arrendamiento_hasta = {FIN_ARRENDAMIENTO}
             WHERE session_id = %s AND instancia = %s AND estado = 'NEGOTIATING'
-            RETURNING version, config, subestado, turn, message_id, urls_servicio,
+            RETURNING version, config, subestado, turn, attempt, message_id, urls_servicio,
                       context_ids, task_id, coalesce(inicio_intento, clock_timestamp()),
                       oferta_vigente
             """,
             (session_id, entorno.instancia),
         )
         fila = await cursor.fetchone()
-    return None if fila is None else _Sesion(session_id, *fila)
+        if fila is None:
+            return None
+        s = _Sesion(session_id, *fila)
+        # Los fallos del intento anterior, del registro (`maquina-estados.md` §2).
+        cursor = await c.execute(
+            """
+            SELECT task_id, code, field FROM fallos
+            WHERE session_id = %s AND turn = %s AND attempt = %s ORDER BY id
+            """,
+            (session_id, s.turn, s.attempt - 1),
+        )
+        previos = await cursor.fetchall()
+    s.retry_reason = [{"code": code, "field": campo} for _, code, campo in previos]
+    s.task_previa = previos[0][0] if previos else None
+    return s
 
 
 async def _esperar_task(entorno: Entorno, s: _Sesion, task: dict[str, Any]) -> bool:
@@ -349,10 +393,11 @@ async def _reservar(
 async def _resolver(
     entorno: Entorno, s: _Sesion, task_id: str | None, *fallos: Fallo
 ) -> bool:
-    """Intento fallido: fallos al registro y, agotados los reintentos, `ABORTED` (D-07, D-53).
+    """Paso R: fallos al registro y, en la misma transacción, reintento o `ABORTED`.
 
-    shortcut: con `maxRetries = 0` (v0.1.0) todo fallo agota los reintentos;
-    feature/reintentos-aborto añade el paso a `READY` con `attempt + 1`.
+    Si `attempt − 1 < maxRetries`, `READY` con `attempt + 1` y `messageId` nuevo (D-08, D-51,
+    D-66); `retryReason` y `referenceTaskIds` salen de este registro al tomar la sesión.
+    Si no, `CLOSING` con `ABORTED` y el primer fallo como `lastFailure` (D-07, D-53, D-61).
     """
     async with await conexion_exacta(entorno.dsn) as c:
         ahora = await _reservar(c, entorno, s)
@@ -362,10 +407,21 @@ async def _resolver(
             await c.execute(
                 """
                 INSERT INTO fallos (session_id, turn, attempt, task_id, code, field, instante)
-                VALUES (%s, %s, 1, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 """,
-                (s.session_id, s.turn, task_id, f.code, f.field, ahora),
+                (s.session_id, s.turn, s.attempt, task_id, f.code, f.field, ahora),
             )
+        if s.attempt - 1 < s.config["maxRetries"]:
+            await c.execute(
+                """
+                UPDATE sesiones
+                SET attempt = attempt + 1, message_id = %s, subestado = 'READY',
+                    task_id = NULL, inicio_intento = NULL
+                WHERE session_id = %s
+                """,
+                (str(uuid4()), s.session_id),
+            )
+            return True
         primero = fallos[0]  # D-61: los fallos ya vienen en orden de validación
         await _a_closing(
             c,
@@ -379,20 +435,36 @@ async def _resolver(
     return False
 
 
-async def _aceptar(
-    entorno: Entorno,
-    s: _Sesion,
-    tipo: str,
-    oferta: dict[str, Any] | None,
-    reason: str | None,
-) -> bool:
-    """Paso 10 y flujos 10a a 10c: acto al registro y transición, en una transacción."""
+async def _aceptar(entorno: Entorno, s: _Sesion, acto: Acto) -> bool:
+    """Paso 10 y flujos 10a a 10c: acto, sus coerciones y transición, en una transacción
+    (`maquina-estados.md` §3)."""
+    tipo, oferta, reason = acto.tipo, acto.oferta, acto.reason
     if reason is not None:
         reason = texto_seguro(reason)
     async with await conexion_exacta(entorno.dsn) as c:
         ahora = await _reservar(c, entorno, s)
         if ahora is None:
             return False
+        for co in acto.coerciones:
+            await c.execute(
+                """
+                INSERT INTO coerciones (session_id, turn, attempt, task_id, code, field,
+                                        original, corregido, decision, instante)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    s.session_id,
+                    s.turn,
+                    s.attempt,
+                    s.task_id,
+                    co.code,
+                    co.field,
+                    jsonb_exacto(co.original),
+                    jsonb_exacto(co.corregido),
+                    co.regla,
+                    ahora,
+                ),
+            )
         await c.execute(
             """
             INSERT INTO actos_aceptados (session_id, turn, emisor, tipo, oferta, reason,

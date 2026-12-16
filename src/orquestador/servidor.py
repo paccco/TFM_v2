@@ -7,7 +7,14 @@ Tasks en la transacción de las sesiones (D-97, D-127). Delante va la autenticac
 import asyncio
 import hmac
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+)
+from contextlib import asynccontextmanager
 from typing import Any
 
 from a2a.server.context import ServerCallContext
@@ -44,6 +51,7 @@ from starlette.types import ASGIApp
 
 from orquestador.acuerdo import avisar_acuerdo
 from orquestador.almacen import leer_task
+from orquestador.caducidad import aplicar_caducidad
 from orquestador.cierre import cerrar
 from orquestador.peticiones import (
     MEDIA_PETICION,
@@ -51,11 +59,18 @@ from orquestador.peticiones import (
     RESOLVE_HOLDS,
     URI_EXTENSION,
     Origen,
+    PeticionValidada,
     origen,
     validar_peticion,
 )
+from orquestador.recuperacion import PERIODO_BUSQUEDA, tomar_pendientes
 from orquestador.resolucion import cerrar_resuelta, resolver
-from orquestador.rondas import Entorno, comprobar_sesion, recibir_peticion
+from orquestador.rondas import (
+    Entorno,
+    comprobar_sesion,
+    recibir_peticion,
+    task_original,
+)
 from orquestador.turnos import negociar
 
 logger = logging.getLogger(__name__)
@@ -68,13 +83,14 @@ class Manejador(RequestHandler):
 
     def __init__(self, entorno: Entorno) -> None:
         self._entorno = entorno
-        self._en_curso: set[asyncio.Task[None]] = set()
+        # Público: `crear_app` cancela estas tareas al apagar (D-144).
+        self.en_curso: set[asyncio.Task[Any]] = set()
 
     async def on_message_send(
         self, params: SendMessageRequest, context: ServerCallContext
     ) -> Task | Message:
-        """Pasos 1 a 7 de CU-04 y de CU-06. La comprobación y el cierre siguen aunque el
-        coordinador se desconecte."""
+        """Pasos 1 a 7 de CU-04 y de CU-06. La resolución, la comprobación y el cierre
+        siguen aunque el coordinador se desconecte."""
         identidad = context.user.user_name
         validada = validar_peticion(
             params.message,
@@ -82,14 +98,17 @@ class Manejador(RequestHandler):
             identidad,
             self._entorno.origenes,
         )
-        if validada.tipo == RESOLVE_HOLDS:
-            recepcion = await resolver(
-                self._entorno, params.message, validada, identidad
+        # Flujo 2a (D-98). 2b: si `sender` no es la identidad, lo rechaza la validación (D-128).
+        if validada.sender == identidad:
+            original = await task_original(
+                self._entorno.dsn, identidad, params.message.message_id
             )
-            # D-110: la Task ya está en estado final; el cierre no se espera (D-115).
-            for session_id in recepcion.cerrar:
-                self._lanzar(self._cerrar_resuelta(session_id))
-            return recepcion.task
+            if original is not None:
+                return original
+        if validada.tipo == RESOLVE_HOLDS:
+            return await asyncio.shield(
+                self._lanzar(self._resolver(params.message, validada, identidad))
+            )
         recepcion = await recibir_peticion(
             self._entorno, params.message, validada, identidad
         )
@@ -101,6 +120,15 @@ class Manejador(RequestHandler):
         await asyncio.shield(tarea)
         guardada = await leer_task(self._entorno.dsn, recepcion.task.id, identidad)
         return guardada or recepcion.task
+
+    async def _resolver(
+        self, mensaje: Message, validada: PeticionValidada, identidad: str
+    ) -> Task:
+        """CU-06. D-110: la Task ya está en estado final; el cierre no se espera (D-115)."""
+        recepcion = await resolver(self._entorno, mensaje, validada, identidad)
+        for session_id in recepcion.cerrar:
+            self._lanzar(self._cerrar_resuelta(session_id))
+        return recepcion.task
 
     async def _comprobar(self, sesiones: list[str]) -> None:
         """D-99: sesiones en paralelo, cada una por su cuenta."""
@@ -136,6 +164,43 @@ class Manejador(RequestHandler):
         except Exception:
             logger.exception("Fallo al negociar o cerrar la sesión %s", session_id)
 
+    async def recuperar(self) -> None:
+        """D-119, D-120: una pasada al arrancar y después una cada `PERIODO_BUSQUEDA`. Si una
+        pasada falla, se registra y la búsqueda sigue."""
+        while True:
+            try:
+                await self.pasada()
+            except Exception:
+                logger.exception(
+                    "Fallo en la búsqueda de sesiones con trabajo pendiente"
+                )
+            await asyncio.sleep(PERIODO_BUSQUEDA)
+
+    async def pasada(self) -> None:
+        """Una pasada de la búsqueda de D-119. Cada sesión tomada sigue el camino de siempre
+        (`maquina-estados.md` §3): `CREATED` repite la comprobación de AgentCards; las demás
+        siguen negociando, avisando o cerrando según su estado.
+
+        shortcut: sin límite de sesiones por pasada; acotarlo si una instancia recoge tantas
+        que se satura.
+        """
+        for session_id, estado, tomada in await tomar_pendientes(self._entorno):
+            if not tomada:  # `HELD` con el plazo vencido: CU-07 (D-121)
+                self._lanzar(self._caducar(session_id))
+            elif estado == "CREATED":
+                self._lanzar(self._comprobar_una(session_id))
+            else:
+                self._lanzar(self._negociar(session_id))
+
+    async def _caducar(self, session_id: str) -> None:
+        """CU-07. Si falla, la sesión queda como estaba para la siguiente pasada (3b, C)."""
+        try:
+            await aplicar_caducidad(self._entorno, session_id)
+        except Exception:
+            logger.exception(
+                "Fallo al aplicar la caducidad de la sesión %s", session_id
+            )
+
     async def _cerrar_resuelta(self, session_id: str) -> None:
         """Paso 8 de CU-06. Si falla, la sesión queda en `CLOSING` para otra instancia (8a)."""
         try:
@@ -143,11 +208,11 @@ class Manejador(RequestHandler):
         except Exception:
             logger.exception("Fallo al cerrar la sesión resuelta %s", session_id)
 
-    def _lanzar(self, trabajo: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    def _lanzar[T](self, trabajo: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
         """Guarda la referencia mientras dura, para que no se pierda la tarea."""
         tarea = asyncio.create_task(trabajo)
-        self._en_curso.add(tarea)
-        tarea.add_done_callback(self._en_curso.discard)
+        self.en_curso.add(tarea)
+        tarea.add_done_callback(self.en_curso.discard)
         return tarea
 
     async def on_get_task(
@@ -270,13 +335,27 @@ def crear_tarjeta(url_publica: str) -> AgentCard:
 
 
 def crear_app(entorno: Entorno, tokens: dict[str, str], url_publica: str) -> Starlette:
-    """Aplicación ASGI. `tokens` relaciona cada token con su `partyId` (D-128)."""
+    """Aplicación ASGI. `tokens` relaciona cada token con su `partyId` (D-128). Mientras
+    sirve, busca sesiones con trabajo pendiente (D-119)."""
+    manejador = Manejador(entorno)
+
+    @asynccontextmanager
+    async def ciclo(app: Starlette) -> AsyncIterator[None]:
+        busqueda = asyncio.create_task(manejador.recuperar())
+        yield
+        # D-144: lo abierto se deshace y otra instancia lo retoma al caducar el arrendamiento.
+        tareas = {busqueda, *manejador.en_curso}
+        for tarea in tareas:
+            tarea.cancel()
+        await asyncio.gather(*tareas, return_exceptions=True)
+
     return Starlette(
         routes=[
             *create_agent_card_routes(crear_tarjeta(url_publica)),
-            *create_jsonrpc_routes(Manejador(entorno), rpc_url="/"),
+            *create_jsonrpc_routes(manejador, rpc_url="/"),
         ],
         middleware=[Middleware(Autenticacion, tokens=tokens)],
+        lifespan=ciclo,
     )
 
 

@@ -6,7 +6,7 @@
 | Objetivo | Obtener de la parte que abre un acto válido para el turno 1 y registrarlo en el estado externalizado |
 | Precondiciones | Sesión en `NEGOTIATING`, subestado `READY` (`maquina-estados.md`), con configuración válida (D-40, D-41, D-90). Ambas AgentCards declaran `urn:tfm:negociacion:v1` con `required = true` (D-25). `turn = 1`, `attempt = 1` y `messageId` del intento guardado (D-66). Modo de validación fijado (D-11). Sin `contextId` guardado para la parte que abre. El orquestador tiene el arrendamiento de la sesión (D-63) |
 | Disparador | Paso de la sesión de `CREATED` a `NEGOTIATING` |
-| Decisiones y reglas | D-07, D-08, D-11, D-17–D-20, D-22, D-23, D-25–D-28, D-31–D-39, D-41–D-48, D-50–D-53, D-57–D-63, D-65, D-66, D-68, D-71–D-74, D-82, D-90. R-01 a R-07 y R-09 a R-17. AC-01-01 a AC-01-35 |
+| Decisiones y reglas | D-07, D-08, D-11, D-17–D-20, D-22, D-23, D-25–D-28, D-31–D-39, D-41–D-48, D-50–D-53, D-57–D-63, D-65, D-66, D-68, D-71–D-74, D-82, D-90, D-142. R-01 a R-07 y R-09 a R-17. AC-01-01 a AC-01-35 |
 
 ## Flujo principal
 1. El orquestador lee del estado externalizado la sesión, la parte que abre, su papel, los términos fijos, `maxTurns`, `turn = 1`, `attempt = 1` y el `messageId` del intento.

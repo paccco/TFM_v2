@@ -6,7 +6,7 @@
 | Objetivo | Confirmar o liberar, en una sola transacción, los acuerdos provisionales de una petición que indica el coordinador, y llevar cada sesión resuelta a `CLOSING` |
 | Precondiciones | El orquestador publica su AgentCard con `urn:tfm:negociacion:v1` y `required = true` (D-87). Existe el registro de la petición (D-83). No hace falta el arrendamiento de las sesiones (D-96). El modo de validación no interviene: las peticiones no se autocorrigen (D-89) |
 | Disparador | `SendMessage` del coordinador al orquestador con un `RESOLVE_HOLDS` |
-| Decisiones y reglas | D-19, D-50, D-63, D-69, D-77, D-82, D-84–D-89, D-92, D-93, D-95–D-98, D-101–D-104, D-106, D-109–D-118, D-134, D-135. AC-06-01 a AC-06-26 |
+| Decisiones y reglas | D-19, D-50, D-63, D-69, D-77, D-82, D-84–D-89, D-92, D-93, D-95–D-98, D-101–D-104, D-106, D-109–D-118, D-134, D-135, D-141. AC-06-01 a AC-06-26 |
 
 ## Flujo principal
 1. El orquestador recibe el Message con la cabecera `A2A-Extensions`, la URI en `extensions`, el sobre en `metadata["urn:tfm:negociacion:v1"]` y una Part `data` con el `mediaType` de petición (D-19, D-92, D-103). Lee `sender` del sobre y el `messageId`.

@@ -6,7 +6,7 @@
 | Objetivo | Obtener de la parte con turno un acto válido para un turno ≥ 2 y registrarlo en el estado externalizado |
 | Precondiciones | Sesión en `NEGOTIATING`, subestado `READY` (`maquina-estados.md`), con `2 ≤ turn ≤ maxTurns`, `attempt = 1` y `messageId` del intento guardado (D-66). Oferta vigente guardada, emitida por la otra parte. `contextId` de la parte con turno solo si ya tuvo algún turno: en el turno 2 no lo tiene. Modo de validación fijado (D-11). El orquestador tiene el arrendamiento de la sesión (D-63) |
 | Disparador | Paso de la sesión al turno siguiente en `READY` tras un `PROPOSE` o un `COUNTEROFFER` aceptado (CU-01 o este mismo CU) |
-| Decisiones y reglas | D-07, D-08, D-11, D-17–D-20, D-22, D-23, D-26–D-28, D-31–D-39, D-41–D-48, D-50–D-54, D-56–D-63, D-65, D-66, D-68, D-71–D-74, D-77, D-82, D-84–D-86. R-01 a R-17. AC-03-01 a AC-03-20 |
+| Decisiones y reglas | D-07, D-08, D-11, D-17–D-20, D-22, D-23, D-26–D-28, D-31–D-39, D-41–D-48, D-50–D-54, D-56–D-63, D-65, D-66, D-68, D-71–D-74, D-77, D-82, D-84–D-86, D-142. R-01 a R-17. AC-03-01 a AC-03-20 |
 
 ## Flujo principal
 1. El orquestador lee del estado externalizado la sesión, `turn`, la parte con turno (por paridad: la que abre tiene los turnos impares, D-33), su papel, los términos fijos, `maxTurns`, `attempt = 1`, el `messageId` del intento, el `contextId` de esa parte si lo tiene y la oferta vigente.

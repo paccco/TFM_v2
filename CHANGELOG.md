@@ -14,6 +14,29 @@ Hito: <nombre del hito en docs/contexto/roadmap.md, o «hotfix»>
 - Correcciones: <hotfixes o bugfixes relevantes>, …
 ```
 
+## v0.2.0 — 2026-12-16
+
+Hito: H2 · Resto de casos y caminos
+
+- Casos de uso: CU-01 Procesar el turno de apertura, CU-02 Cerrar la sesión, CU-03 Procesar un
+  turno de negociación (turno ≥ 2), CU-04 Aceptar `OPEN_ROUND` y arrancar la ronda, CU-05 Enviar
+  `AGREEMENT_HELD`, CU-06 Aplicar `RESOLVE_HOLDS`, todos con los criterios que `roadmap.md`
+  asigna a H2, y CU-07 Procesar la caducidad del plazo de reserva. Los siete quedan completos.
+  Se levantan los límites de v0.1.0: `TOLERANT`, `maxRetries` distinto de 0 y `requestId` en
+  `OPEN_ROUND`.
+- Decisiones nuevas: D-136 Cadena numérica en los campos enteros, D-137 Valor normalizado que
+  incumple R-13, D-138 Normalización de la oferta de un `ACCEPT`, D-139 Ronda de un `OPEN_ROUND`
+  rechazado en el registro de peticiones, D-140 `INVALID_CONFIG` gana sobre `ROUND_CONFLICT`,
+  D-141 Mayúsculas en los UUID de las peticiones del comprador, D-142 R-03 y R-07 en
+  `envelope.type` se acumulan, D-143 R-10 solo con dígitos ASCII, D-144 Apagado del orquestador,
+  D-145 Espera de los `CancelTask` al apagar.
+- Correcciones: `bugfix/mejoras-varias-sesiones` (D-141, D-142), `bugfix/mejoras-pendientes`
+  (índices de `esquema.sql`, D-143, D-144), `bugfix/espera-cancelaciones` (D-145) y mejoras de
+  tests y documentación del revisor: `bugfix/ac-01-18-get-task`, `bugfix/ac-01-18-sondeo-reintento`,
+  `bugfix/test-indices`, `bugfix/test-indices-mejoras`, `bugfix/test-recepcion-original`,
+  `bugfix/en-curso-publico`, `bugfix/coordinador-errores`, `bugfix/test-comprador-entorno`,
+  `bugfix/docstrings-ejecutor`.
+
 ## v0.1.0 — 2026-12-02
 
 Hito: H1 · Negociación de punta a punta

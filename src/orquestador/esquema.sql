@@ -36,6 +36,11 @@ CREATE TABLE IF NOT EXISTS sesiones (
     envios_close        jsonb             -- partyId → PENDIENTE (D-64)
 );
 
+-- Búsqueda de D-119: solo los estados con trabajo pendiente; las cerradas se acumulan.
+CREATE INDEX IF NOT EXISTS sesiones_pendientes
+    ON sesiones (estado)
+    WHERE estado IN ('CREATED', 'NEGOTIATING', 'CLOSING', 'HELD');
+
 -- Registros de solo añadir (`maquina-estados.md` §3), con el reloj de la base de datos (D-69).
 CREATE TABLE IF NOT EXISTS actos_aceptados (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -60,7 +65,7 @@ CREATE TABLE IF NOT EXISTS fallos (
     instante   timestamptz NOT NULL
 );
 
--- Sin uso en v0.1.0, que solo admite STRICT (D-11): lo llena feature/autocorreccion.
+-- Correcciones aplicadas en TOLERANT (D-11, `autocorreccion.md`).
 CREATE TABLE IF NOT EXISTS coerciones (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     session_id uuid NOT NULL REFERENCES sesiones,
@@ -101,6 +106,11 @@ CREATE TABLE IF NOT EXISTS registro_peticiones (
 CREATE UNIQUE INDEX IF NOT EXISTS registro_peticiones_unica
     ON registro_peticiones (sender, message_id)
     WHERE sender = identidad;
+
+-- Búsqueda de la Task original (flujos 2a y 6b): PostgreSQL no usa el índice parcial de
+-- arriba con `sender = %s AND identidad = sender`, porque lo reescribe con constantes.
+CREATE INDEX IF NOT EXISTS registro_peticiones_sender
+    ON registro_peticiones (sender, message_id);
 
 -- Registro de envíos de control (D-70, D-85): uno por envío de AGREEMENT_HELD o SESSION_CLOSE.
 CREATE TABLE IF NOT EXISTS envios_control (

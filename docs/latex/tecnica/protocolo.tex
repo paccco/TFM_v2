@@ -4,7 +4,7 @@ Este capítulo explica lo implementado del protocolo: las peticiones del comprad
 
 \section{Peticiones del comprador}
 
-El coordinador del comprador es cliente A2A del orquestador (D-87). Le envía sus peticiones en el Message de \texttt{SendMessage}, y el orquestador responde siempre con una Task. Están implementados \texttt{OPEN\_ROUND}, solo en su primera ronda, y \texttt{RESOLVE\_HOLDS}.
+El coordinador del comprador es cliente A2A del orquestador (D-87). Le envía sus peticiones en el Message de \texttt{SendMessage}, y el orquestador responde siempre con una Task. Están implementados \texttt{OPEN\_ROUND}, en la primera ronda y en las siguientes, y \texttt{RESOLVE\_HOLDS}.
 
 \subsection{Autenticación}
 
@@ -36,6 +36,30 @@ Si la petición es válida, la Task empieza en \texttt{TASK\_STATE\_WORKING} y s
       "started": false, "failedPartyId": "vendedor-2" } ] }
 \end{verbatim}
 
+\subsection{Rondas siguientes}
+
+Para abrir otra ronda de la misma petición, el coordinador envía un \texttt{OPEN\_ROUND} con el \texttt{requestId} que recibió en la primera (D-83). Lleva solo las partidas que quiere renegociar; las que siguen en \texttt{HELD} se mantienen sin cambios (D-79). El cuerpo es el de la primera ronda, con un campo más:
+
+\begin{verbatim}
+{ "requestId": "...",
+  "sessions": [ { "itemId": "partida-2", "config": { ... } } ] }
+\end{verbatim}
+
+Antes de aceptarla, el orquestador lee el registro de la petición y el estado de sus sesiones, y comprueba:
+\begin{itemize}
+  \item que la petición existe y su comprador es el \texttt{sender} (\texttt{UNKNOWN\_REQUEST}, AC-04-14);
+  \item que ninguna sesión de la petición sigue en \texttt{CREATED} o \texttt{NEGOTIATING}: la ronda anterior tiene que haber terminado (\texttt{ROUND\_CONFLICT} en \texttt{body.requestId}, D-100, AC-04-15);
+  \item que ningún \texttt{itemId} es el de una sesión en \texttt{HELD}, ni el de una en \texttt{CLOSING} o \texttt{CLOSED} con \texttt{AGREEMENT}, porque daría dos acuerdos para la misma partida (\texttt{ROUND\_CONFLICT} en \texttt{body.sessions.<i>.itemId}, D-100, D-105, AC-04-16, AC-04-26).
+\end{itemize}
+
+Para renegociar una partida en \texttt{HELD}, el coordinador la libera antes con \texttt{RESOLVE\_HOLDS}. Una partida cerrada con \texttt{NO\_AGREEMENT}, \texttt{WITHDRAWN}, \texttt{ABORTED} o \texttt{RELEASED}, o que no llegó a empezar, se puede volver a pedir.
+
+Si todo es correcto, la ronda recibe el número siguiente. En el registro de la petición queda con sus sesiones nuevas y, como partidas mantenidas, las sesiones de la petición que siguen en \texttt{HELD} (AC-04-04). La Task y el Artifact tienen la misma forma que en la primera ronda: \texttt{round} lleva el número de la nueva y \texttt{sessions}, solo sus sesiones.
+
+La petición y sus sesiones se leen en una sola consulta, así que se comprueba siempre una foto coherente. La ronda se añade con una escritura condicionada a la versión del registro de la petición. Si dos \texttt{OPEN\_ROUND} de la misma petición llegan a la vez, solo uno puede escribir. El otro deshace su transacción, vuelve a leer y se evalúa de nuevo: como la ronda que entró sigue en curso, se rechaza con \texttt{ROUND\_CONFLICT} (flujo 6a, D-101, AC-04-20).
+
+\texttt{RESOLVE\_HOLDS} no cambia la versión de la petición. Si resuelve una partida justo entre la lectura y la escritura de una ronda nueva, esa partida puede quedar anotada como mantenida aunque ya haya salido de \texttt{HELD}. Solo afecta a la lista \texttt{mantenidas}, que sirve para la traza (D-83): ninguna sesión cambia por ello. CU-04 solo exige la versión en \texttt{OPEN\_ROUND} y en las salidas de \texttt{CREATED}.
+
 \subsection{Rechazos}
 
 Una petición con fallos no crea nada: la Task termina en \texttt{TASK\_STATE\_REJECTED} y su mensaje de estado lleva todos los fallos, ordenados por ruta (D-89, D-101). Los índices se ordenan como números, así que \texttt{sessions.2} va antes que \texttt{sessions.10}.
@@ -52,10 +76,29 @@ Una petición con fallos no crea nada: la Task termina en \texttt{TASK\_STATE\_R
   \texttt{MISSING\_FIELD} \newline \texttt{WRONG\_TYPE} \newline \texttt{UNKNOWN\_VALUE} \newline \texttt{UNKNOWN\_FIELD} & Fallos de estructura del sobre o del cuerpo. \\
   \texttt{INVALID\_CONFIG} & Una configuración incumple sus restricciones, hay un \texttt{itemId} repetido, el \texttt{BUYER} cambia entre sesiones o un origen no está permitido (D-102, D-129). \\
   \texttt{NOT\_AUTHORIZED} & El \texttt{sender} no es la identidad autenticada o no es el \texttt{BUYER} de las sesiones (D-102, D-128). \\
-  \texttt{UNKNOWN\_REQUEST} & Un \texttt{OPEN\_ROUND} lleva \texttt{requestId}. Es un límite de esta versión, que no implementa la ronda 2. \\
+  \texttt{UNKNOWN\_REQUEST} & El \texttt{requestId} no existe o es de otro comprador (D-102). \\
+  \texttt{ROUND\_CONFLICT} & La ronda anterior no ha terminado, o se pide una partida en \texttt{HELD} o ya confirmada (D-100, D-105). \\
 \end{tabular}
 
 El mensaje de estado lleva un sobre con \texttt{sender = ORCHESTRATOR}. Si no se pudo leer un \texttt{type} de petición válido, va sin sobre, porque no hay un valor correcto que poner (D-106).
+
+Si el \texttt{sender} falta o no es una cadena, la petición lleva solo ese fallo en \texttt{envelope.sender}. Sin comprador no hay con quién comparar: no se añade \texttt{UNKNOWN\_REQUEST} ni \texttt{NOT\_AUTHORIZED}. Los demás fallos de estructura y los de configuración sí aparecen (D-134, AC-04-32).
+
+Cada ruta lleva un solo fallo. Si un \texttt{itemId} repetido es además el de una partida en \texttt{HELD} o confirmada, su segunda aparición lleva solo \texttt{INVALID\_CONFIG}; la primera lleva \texttt{ROUND\_CONFLICT} (D-140).
+
+La entrada del registro de peticiones de un rechazo con un \texttt{requestId} válido lleva ese \texttt{requestId} y, como ronda, la última abierta, porque la nueva no llega a existir (D-139). Si el \texttt{requestId} falla, la entrada no lleva ninguno de los dos.
+
+\subsection{Peticiones repetidas}
+
+El coordinador puede reenviar una petición si no sabe si llegó, por ejemplo tras un corte de red. Una petición con el mismo \texttt{sender} y el mismo \texttt{messageId} que otra anterior no se procesa de nuevo: se responde con la Task de la original, en su estado actual, y no se escribe nada (D-98). Vale para \texttt{OPEN\_ROUND} y \texttt{RESOLVE\_HOLDS}, y también si la original se rechazó (AC-04-18, AC-06-17).
+
+Se comprueba en dos momentos:
+\begin{itemize}
+  \item Antes de validar: se busca la entrada en el registro de peticiones (flujo 2a).
+  \item Al escribir: si las dos copias llegan a la vez, las dos pasan la primera comprobación. El índice único sobre \texttt{sender} y \texttt{messageId} del registro hace que la segunda transacción falle; se descarta entera y se responde con la Task de la primera (flujo 6b, AC-04-19, AC-06-18).
+\end{itemize}
+
+Solo cuenta un \texttt{sender} que es la identidad autenticada. Si no lo es, la petición no se busca como repetida: se valida y se rechaza con \texttt{NOT\_AUTHORIZED}, y su entrada no ocupa el par \texttt{sender} y \texttt{messageId} (D-128, AC-04-29).
 
 \subsection{\texttt{RESOLVE\_HOLDS}}
 
@@ -89,7 +132,15 @@ Además de los fallos de estructura, \texttt{RESOLVE\_HOLDS} tiene sus propios r
   \texttt{NOT\_HELD} \newline \texttt{body.confirm.<i>} \newline \texttt{body.release.<i>} & La sesión no es de la petición, no está en \texttt{HELD} o su \texttt{heldUntil} ha vencido. Solo lleva la ruta, sin el estado de la sesión (D-111, D-112). \\
 \end{tabular}
 
-Si el \texttt{requestId} tiene cualquier fallo, no se comprueban las sesiones y no aparece ningún \texttt{NOT\_HELD} (D-117). En la entrada del registro de peticiones, la ronda es la última que se abrió en la petición; si el \texttt{requestId} falla, la entrada no lleva ni \texttt{requestId} ni ronda (D-118).
+Si el \texttt{requestId} tiene cualquier fallo, no se comprueban las sesiones y no aparece ningún \texttt{NOT\_HELD} (D-117). Lo mismo pasa si falla el \texttt{sender}: lleva solo su fallo, sin \texttt{UNKNOWN\_REQUEST} ni \texttt{NOT\_HELD}, aunque sí con los \texttt{INVALID\_REQUEST} que correspondan (D-134, AC-06-25).
+
+Cada ruta lleva un solo fallo. Si una aparición ya tiene \texttt{INVALID\_REQUEST}, no lleva además \texttt{NOT\_HELD}, aunque su sesión tampoco esté en \texttt{HELD}: el coordinador tiene que quitar antes la aparición sobrante. La primera aparición de un \texttt{sessionId} repetido en una sola lista no está marcada, así que sí se comprueba (D-135, AC-06-26).
+
+En la entrada del registro de peticiones, la ronda es la última que se abrió en la petición; si el \texttt{requestId} falla o no se llegó a comprobar porque falla el \texttt{sender}, la entrada no lleva ni \texttt{requestId} ni ronda (D-118, D-134).
+
+En las dos peticiones, el \texttt{requestId} y los \texttt{sessionId} de \texttt{confirm} y \texttt{release} se comparan sin distinguir mayúsculas, como manda el RFC 9562 para los UUID: se pasan a minúsculas ASCII al validar (D-141). No es una autocorrección, porque las peticiones no se corrigen (D-89), y ninguna otra forma se acepta: un UUID sin guiones o entre llaves no coincide con nada y da \texttt{UNKNOWN\_REQUEST} o \texttt{NOT\_HELD}. Por lo mismo, dos apariciones que solo difieren en mayúsculas son la misma sesión y llevan \texttt{INVALID\_REQUEST}, y el Artifact de \texttt{RESOLVE\_HOLDS} devuelve los \texttt{sessionId} en minúsculas.
+
+Las sesiones resueltas se escriben siempre en el mismo orden, el de su \texttt{sessionId}. Así, dos peticiones que resuelven sesiones en común no se bloquean entre sí en la base de datos.
 
 \section{Turnos con los agentes}
 
@@ -119,6 +170,25 @@ application/vnd.tfm.negociacion.control+json:
 
 En el turno 1, \texttt{allowedActs} es \texttt{[PROPOSE, WITHDRAW]} y no hay \texttt{lastOffer} (D-47). \texttt{turnsLeft} cuenta el turno actual: \texttt{maxTurns − turn + 1}. El \texttt{messageId} es el guardado para el intento (D-66). El \texttt{contextId} solo va desde el segundo turno de cada parte: en el primero, el orquestador guarda el que devuelve el agente (D-20).
 
+\subsection{Reintento}
+
+Si un intento falla y quedan reintentos, el orquestador repite el \texttt{TURN\_REQUEST} del mismo turno con un \texttt{messageId} nuevo y \texttt{attempt + 1} (D-08, D-51). El cuerpo lleva además \texttt{retryReason}: los fallos del intento anterior, con su \texttt{code} y su \texttt{field}, en el orden de validación (D-48, D-50, D-61). Si ese intento tuvo Task, el Message lleva \texttt{referenceTaskIds} con su \texttt{taskId}:
+
+\begin{verbatim}
+Message:
+  { "messageId": "<nuevo>", "contextId": "...",
+    "referenceTaskIds": ["<taskId del intento 1>"], ... }
+
+Part data:
+  { ..., "attempt": 2,
+    "retryReason": [ { "code": "WRONG_TYPE",
+                       "field": "body.reason" } ] }
+\end{verbatim}
+
+No llevan \texttt{referenceTaskIds} los reintentos tras un intento sin Task: error de red (\texttt{AGENT\_UNREACHABLE}), error A2A (\texttt{AGENT\_ERROR}), respuesta con un Message (\texttt{MISSING\_ACT}) o tiempo agotado antes de recibir la Task (\texttt{TURN\_TIMEOUT}) (AC-01-22, AC-01-27). El \texttt{contextId} va si algún intento anterior lo obtuvo (AC-03-18). Los códigos de \texttt{retryReason} son los del registro de fallos: los de la tabla «Fallos de un intento» del capítulo «Flujo de una sesión» y los de la validación del acto. Su \texttt{field} es \texttt{task}, o una ruta que empieza por \texttt{envelope} o por \texttt{body} (AC-01-19).
+
+La Task del intento fallido no se vuelve a consultar, así que una respuesta suya que llegue tarde no cambia nada (AC-01-18).
+
 \subsection{El acto}
 
 El agente responde con una Task que, al completarse, lleva un solo Artifact con una sola Part \texttt{data} de \texttt{mediaType} \texttt{application/vnd.tfm.negociacion.acto+json} (D-19, D-23). El sobre del Artifact devuelve el \texttt{sessionId} y el \texttt{turn} recibidos, con el tipo del acto y su \texttt{partyId} como \texttt{sender} (D-28, D-30):
@@ -132,13 +202,13 @@ Part data:
   { "offer": { ..., "unitPrice": 11.75, ... } }
 \end{verbatim}
 
-La validación es siempre estricta en esta versión (D-11): cualquier fallo de R-01 a R-17 se registra sin corregir y aborta la sesión.
+Un fallo hace fallar el intento, que pasa a reintento o, si se agotaron, aborta la sesión. En modo \texttt{TOLERANT}, los fallos de estructura corregibles se corrigen y el acto sigue (capítulo «Autocorrección», D-11).
 
 \subsection{Números exactos}
 
 El precio es un decimal exacto (D-37). Los tipos de \texttt{a2a-sdk} guardan los números como coma flotante y perderían cifras, así que el orquestador usa su propio cliente JSON-RPC (D-130). Lee los decimales como \texttt{Decimal} y los escribe con todas sus cifras, tanto hacia el agente como en PostgreSQL.
 
-Por la misma razón, un agente hecho con el SDK envía el entero 10 como 10.0. En los campos enteros (\texttt{turn}, \texttt{quantity}, \texttt{deliveryDays} y \texttt{paymentDays}), un número con parte decimal nula vale como entero, sin coerción, y se reenvía como entero (D-132). Un entero de 4300 cifras o más es \texttt{OUT\_OF\_RANGE}: no se llega a convertir, porque eso agotaría la memoria del orquestador (D-133).
+Por la misma razón, un agente hecho con el SDK envía el entero 10 como 10.0. En los campos enteros (\texttt{turn}, \texttt{quantity}, \texttt{deliveryDays} y \texttt{paymentDays}), un número con parte decimal nula vale como entero, sin coerción, y se reenvía como entero (D-132). Un entero de 4300 cifras o más es \texttt{OUT\_OF\_RANGE}: no se llega a convertir, porque eso agotaría la memoria del orquestador (D-133). Lo que cuenta son las cifras del valor, no el exponente con el que se escribe: \texttt{0E+5000} es el entero 0.
 
 \subsection{Cabeceras y métodos}
 

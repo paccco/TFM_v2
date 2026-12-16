@@ -952,3 +952,64 @@ Decisiones tomadas al implementar CU-01 y CU-03 en `feature/turnos`.
 - **Decisión:** en `RESOLVE_HOLDS`, una aparición de `body.confirm.<i>` o `body.release.<i>` marcada con `INVALID_REQUEST` (D-114, D-116) no lleva además `NOT_HELD`, aunque su sesión no pertenezca a la petición, no esté en `HELD` o tenga `heldUntil` vencido. Cada ruta lleva un solo fallo en `rejections`. Las apariciones sin `INVALID_REQUEST`, como la primera de un `sessionId` repetido en una sola lista, se comprueban como siempre. Precisa D-116.
 - **Motivo:** el coordinador tiene que quitar primero la aparición sobrante o contradictoria. Un segundo código en la misma ruta no le dice nada útil y rompe la regla de un fallo por ruta de D-116.
 - **Descartado:** dos fallos en la misma ruta; que `NOT_HELD` gane sobre `INVALID_REQUEST`.
+
+### D-136 · Cadena numérica en los campos enteros
+- **Fecha:** 2026-12
+- **Decisión:** en R-02, R-11 y R-12, una cadena numérica tiene solo dígitos ASCII, con un signo `+` o `-` delante como mucho (`"10"`, `"-5"`). `"10.0"`, `" 10 "` o `"1e3"` no lo son: quedan como `WRONG_TYPE` no corregible. El valor convertido se valida después como cualquier entero: R-13 y, en `turn`, la comparación con el estado de R-02. Una cadena de 4300 cifras o más es `OUT_OF_RANGE` (D-133). Precisa R-02, R-11 y R-12.
+- **Motivo:** la conversión tiene que ser determinista y no interpretar el valor (D-31). Un número escrito con decimales o exponente ya no es una cadena numérica sin ambigüedad.
+- **Descartado:** admitir espacios alrededor; admitir cualquier entero escrito, como `"10.0"` o `"1e3"`.
+
+### D-137 · Valor normalizado que incumple R-13
+- **Fecha:** 2026-12
+- **Decisión:** en `TOLERANT`, si un valor corregido por R-10, R-11 o R-12 queda fuera de rango o exigiría redondear (R-13), su ruta lleva solo el código de R-13 (`OUT_OF_RANGE` o `PRECISION_EXCEEDED`). No se registra la coerción y el intento pasa a reintento. En `STRICT` no se normaliza: la ruta lleva `INVALID_FORMAT` o `WRONG_TYPE`. Precisa R-10 a R-13 y D-39.
+- **Motivo:** el formato se podía corregir; lo que impide aceptar el acto es el valor. Un fallo por ruta le dice al agente qué cambiar.
+- **Descartado:** los dos fallos en la misma ruta; normalizar también en `STRICT`.
+
+### D-138 · Normalización de la oferta de un `ACCEPT`
+- **Fecha:** 2026-12
+- **Decisión:** en R-08, la oferta de un sobre `ACCEPT` se normaliza con todas las reglas corregibles de la oferta (R-05, R-09 a R-12) antes de compararla con la vigente. Si queda algún fallo no corregible, es R-14. Se registra una sola coerción, `ACT_BODY_MISMATCH` en `body.offer`, con la oferta recibida como valor original y `null` como valor corregido. Las correcciones internas de la oferta no se registran aparte. Precisa D-73 y R-08.
+- **Motivo:** la oferta se descarta entera; lo que importa en la traza es que se descartó y cuál era.
+- **Descartado:** normalizar solo el formato de los valores; registrar cada corrección interna.
+
+### D-139 · Ronda de un `OPEN_ROUND` rechazado en el registro de peticiones
+- **Fecha:** 2026-12
+- **Decisión:** la entrada de un `OPEN_ROUND` rechazado con un `requestId` válido lleva como ronda la última ronda abierta de la petición en el momento de recibirlo, como D-118. Si el `requestId` falta, falla o no se pudo leer, la entrada no lleva ronda ni `requestId`. Precisa D-89.
+- **Motivo:** la ronda nueva no llega a existir; la última abierta sitúa el rechazo en la secuencia de la compraventa (D-83).
+- **Descartado:** no guardar ronda; guardar el número de la ronda que se habría creado.
+
+### D-140 · `INVALID_CONFIG` gana sobre `ROUND_CONFLICT`
+- **Fecha:** 2026-12
+- **Decisión:** en `OPEN_ROUND`, una entrada de `sessions` cuyo `itemId` ya lleva `INVALID_CONFIG` por repetido (D-102) no lleva además `ROUND_CONFLICT` en `body.sessions.<i>.itemId`, aunque coincida con una sesión de la petición en `HELD`, o en `CLOSING` o `CLOSED` con `AGREEMENT`. La primera aparición se comprueba como siempre. Cada ruta lleva un solo fallo en `rejections`. Precisa D-100 y D-105.
+- **Motivo:** el coordinador tiene que quitar antes la entrada repetida; un segundo código en la misma ruta no le dice nada útil. Mismo criterio que D-135.
+- **Descartado:** los dos fallos en la misma ruta.
+
+### D-141 · Mayúsculas en los UUID de las peticiones del comprador
+- **Fecha:** 2026-12
+- **Decisión:** el `requestId` de `OPEN_ROUND` y `RESOLVE_HOLDS` y los `sessionId` de `body.confirm` y `body.release` se comparan sin distinguir mayúsculas y minúsculas ASCII: se pasan a minúsculas al validar. Ninguna otra forma se normaliza (sin guiones, entre llaves…). Dos apariciones que solo difieren en mayúsculas cuentan como repetidas (D-114, D-116). El Artifact de `RESOLVE_HOLDS` devuelve los `sessionId` en minúsculas. No es una autocorrección (D-89). Precisa D-102 y D-113.
+- **Motivo:** RFC 9562: un UUID en texto no distingue mayúsculas.
+- **Descartado:** comparar tal como llega; aceptar cualquier forma que PostgreSQL admita como UUID.
+
+### D-142 · R-03 y R-07 en `envelope.type` se acumulan
+- **Fecha:** 2026-12
+- **Decisión:** si `envelope.type` incumple R-03 y R-07, se acumulan: en `STRICT`, dos fallos en la ruta, y los dos van en `retryReason`; en `TOLERANT`, dos coerciones encadenadas, cada una con su R-xx. Precisa R-03 y R-07; no cambia D-137.
+- **Motivo:** son defectos independientes y la traza debe ser fiel (D-123).
+- **Descartado:** un único fallo con R-07; un criterio mixto.
+
+### D-143 · R-10 solo con dígitos ASCII
+- **Fecha:** 2026-12
+- **Decisión:** en R-10, el precio textual solo se normaliza si sus cifras son dígitos ASCII (`0`-`9`). Con otros dígitos (`"١٢,٥٠ €"`) es `INVALID_FORMAT` no corregible, en los dos modos. Precisa R-10, como D-136 hace con R-02, R-11 y R-12.
+- **Motivo:** la conversión tiene que ser determinista y no interpretar el valor (D-31), con el mismo criterio que las cadenas numéricas de D-136.
+- **Descartado:** aceptar cualquier dígito Unicode.
+
+### D-144 · Apagado del orquestador
+- **Fecha:** 2026-12
+- **Decisión:** al apagarse, el orquestador cancela la búsqueda de D-119 y todas las tareas en curso (turnos, comprobaciones, resoluciones), y espera a que terminen. Las transacciones abiertas se deshacen, y otra instancia retoma la sesión cuando caduca el arrendamiento (D-119).
+- **Motivo:** no dejar tareas sueltas que escriban en el almacén cuando la aplicación ya se ha cerrado, sin que el apagado dependa de lo que dure un turno.
+- **Descartado:** esperar a que las tareas acaben solas.
+- **Precisada por D-145.**
+
+### D-145 · Espera de los `CancelTask` al apagar
+- **Fecha:** 2026-12
+- **Decisión:** al apagarse (D-144), los `CancelTask` ya lanzados (D-52, D-60) se esperan como mucho 5 s, una constante del código; los que no han terminado se cortan. Fuera del apagado se siguen esperando con el plazo del turno. Precisa D-144.
+- **Motivo:** que el apagado dure poco y se pueda prever. Un `CancelTask` perdido solo deja trabajo inútil en el agente: las respuestas tardías ya se descartan por `taskId` (D-52, AC-01-18).
+- **Descartado:** esperar hasta el plazo del turno, que puede alargar el apagado hasta 60 s; cortarlos sin esperar.

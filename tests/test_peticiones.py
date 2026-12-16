@@ -127,9 +127,6 @@ def test_ac_04_02_valores_efectivos_con_los_por_defecto() -> None:
             {"fixedTerms": {"productId": "p", "unit": "kg", "currency": "XXZ"}},
             "fixedTerms.currency",
         ),
-        # Límites de v0.1.0 (roadmap).
-        ({"validationMode": "TOLERANT"}, "validationMode"),
-        ({"maxRetries": 1}, "maxRetries"),
     ],
 )
 def test_ac_04_12_restriccion_incumplida(cambios: dict[str, Any], campo: str) -> None:
@@ -138,13 +135,25 @@ def test_ac_04_12_restriccion_incumplida(cambios: dict[str, Any], campo: str) ->
     ]
 
 
-def test_limite_maxretries_ausente_vale_2_y_se_rechaza() -> None:
-    """Límite de v0.1.0, D-91: si falta, su valor efectivo es 2."""
-    c = config()
-    del c["maxRetries"]
-    assert fallos_de(cuerpo(c)) == [
-        ("INVALID_CONFIG", "body.sessions.0.config.maxRetries")
-    ]
+@pytest.mark.parametrize("modo", ["STRICT", "TOLERANT"])
+def test_d_11_los_dos_modos_se_aceptan(modo: str) -> None:
+    """D-11, D-90: `feature/autocorreccion` levanta el límite de `TOLERANT` de v0.1.0."""
+    v = validar(mensaje(cuerpo(config(validationMode=modo))))
+    assert v.fallos == []
+    assert v.sesiones[0].config["validationMode"] == modo
+
+
+@pytest.mark.parametrize(("valor", "efectivo"), [(1, 1), (None, 2)])
+def test_d_51_maxretries_mayor_que_0_se_acepta(
+    valor: int | None, efectivo: int
+) -> None:
+    """D-51, D-91: `maxRetries ≥ 0`; si falta, su valor efectivo es 2."""
+    c = config(maxRetries=valor)
+    if valor is None:
+        del c["maxRetries"]
+    v = validar(mensaje(cuerpo(c)))
+    assert v.fallos == []
+    assert v.sesiones[0].config["maxRetries"] == efectivo
 
 
 @pytest.mark.parametrize(
@@ -247,12 +256,21 @@ def test_cuerpo_sin_sessions_o_con_lista_vacia() -> None:
     assert fallos_de([1]) == [("WRONG_TYPE", "body")]
 
 
-def test_limite_requestid_siempre_se_rechaza() -> None:
-    """Límite de v0.1.0: exista o no la petición."""
-    assert fallos_de({**cuerpo(), "requestId": "cualquiera"}) == [
-        ("UNKNOWN_REQUEST", "body.requestId")
-    ]
+def test_ronda_2_requestid_se_comprueba_despues_contra_la_base_de_datos() -> None:
+    """CU-04 paso 4: la validación no rechaza un `requestId` cadena; lo pasa para AC-04-14."""
+    v = validar(mensaje({**cuerpo(), "requestId": "cualquiera"}))
+    assert v.fallos == []
+    assert v.request_id == "cualquiera"
     assert fallos_de({**cuerpo(), "requestId": 1}) == [("WRONG_TYPE", "body.requestId")]
+
+
+def test_ronda_2_sin_sender_valido_no_hay_requestid_que_comprobar() -> None:
+    """D-134: con `sender` fallido no se comprueba el `requestId` (ni UNKNOWN_REQUEST)."""
+    v = validar(mensaje({**cuerpo(), "requestId": "r"}, sobre={"type": "OPEN_ROUND"}))
+    assert v.request_id is None
+    assert ("UNKNOWN_REQUEST", "body.requestId") not in [
+        (f.code, f.field) for f in v.fallos
+    ]
 
 
 def test_ac_04_13_item_repetido_rechaza_cada_aparicion_posterior() -> None:
@@ -488,3 +506,102 @@ def test_ac_06_15_repetida_en_una_lista_marca_las_apariciones_posteriores() -> N
         Fallo("INVALID_REQUEST", "body.confirm.1"),
         Fallo("INVALID_REQUEST", "body.confirm.2"),
     ]
+
+
+def test_ac_06_16_sobre_con_campo_no_definido() -> None:
+    """AC-06-16, D-89: nada se corrige en ningún modo."""
+    assert fallos_de(resolver(), {**SOBRE_RESOLVER, "otro": "x"}) == [
+        ("UNKNOWN_FIELD", "envelope.otro")
+    ]
+
+
+def test_ac_06_22_repetida_en_una_lista_y_presente_en_la_otra() -> None:
+    """AC-06-22, D-116: un fallo por aparición, sin rutas duplicadas."""
+    assert fallos_resolver(resolver(confirm=[S1, S1], release=[S1])) == [
+        Fallo("INVALID_REQUEST", "body.confirm.0"),
+        Fallo("INVALID_REQUEST", "body.confirm.1"),
+        Fallo("INVALID_REQUEST", "body.release.0"),
+    ]
+
+
+# --- D-134: sin comprobaciones del comprador si el `sender` falla ---
+
+
+@pytest.mark.parametrize(
+    "sobre, fallo",
+    [
+        ({"type": "OPEN_ROUND"}, "MISSING_FIELD"),
+        ({"type": "OPEN_ROUND", "sender": 1}, "WRONG_TYPE"),
+    ],
+)
+def test_ac_04_32_sender_fallido_sin_unknown_request_ni_not_authorized(
+    sobre: dict[str, Any], fallo: str
+) -> None:
+    """AC-04-32, D-134: sí los demás fallos estructurales y los `INVALID_CONFIG`."""
+    datos = {**cuerpo(config(maxTurns=1.0)), "requestId": PETICION, "otro": 1}
+    assert fallos_de(datos, sobre) == [
+        ("UNKNOWN_FIELD", "body.otro"),
+        ("INVALID_CONFIG", "body.sessions.0.config.maxTurns"),
+        (fallo, "envelope.sender"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "sobre, fallo",
+    [
+        ({"type": "RESOLVE_HOLDS"}, "MISSING_FIELD"),
+        ({"type": "RESOLVE_HOLDS", "sender": 1}, "WRONG_TYPE"),
+    ],
+)
+def test_ac_06_25_sender_fallido_sin_unknown_request(
+    sobre: dict[str, Any], fallo: str
+) -> None:
+    """AC-06-25, D-134: sí los `INVALID_REQUEST`; el `requestId` queda sin comprobar."""
+    v = validar(mensaje(resolver(confirm=[S1, S1], release=[]), sobre))
+    assert v.fallos == [
+        Fallo("INVALID_REQUEST", "body.confirm.1"),
+        Fallo(fallo, "envelope.sender"),
+    ]
+    assert v.request_id is None
+
+
+# --- D-141: los UUID de las peticiones no distinguen mayúsculas ---
+
+
+def test_d_141_request_id_de_open_round_en_minusculas() -> None:
+    v = validar(mensaje({**cuerpo(), "requestId": PETICION.upper().replace("1", "A")}))
+    assert v.fallos == []
+    assert v.request_id == PETICION.replace("1", "a")
+
+
+def test_d_141_resolve_holds_en_minusculas() -> None:
+    v = validar(
+        mensaje(
+            resolver(requestId="ABCDEF00-" + PETICION[9:], confirm=[S1.upper()]),
+            SOBRE_RESOLVER,
+        )
+    )
+    assert v.fallos == []
+    assert v.request_id == "abcdef00-" + PETICION[9:]
+    assert v.confirm == [S1]
+
+
+def test_d_141_solo_difieren_en_mayusculas_cuentan_como_repetidas() -> None:
+    """D-114, D-116: `Ab` y `ab` son la misma sesión."""
+    s = "abcdef00-" + S1[9:]
+    assert fallos_resolver(resolver(confirm=[s, s.upper()], release=[])) == [
+        Fallo("INVALID_REQUEST", "body.confirm.1")
+    ]
+    assert fallos_resolver(resolver(confirm=[s.upper()], release=[s])) == [
+        Fallo("INVALID_REQUEST", "body.confirm.0"),
+        Fallo("INVALID_REQUEST", "body.release.0"),
+    ]
+
+
+def test_d_141_solo_mayusculas_ascii() -> None:
+    """Ninguna otra forma se normaliza: ni otros alfabetos, ni guiones, ni llaves."""
+    v = validar(
+        mensaje(resolver(requestId="ÀB", confirm=["{" + S1 + "}"]), SOBRE_RESOLVER)
+    )
+    assert v.request_id == "Àb"
+    assert v.confirm == ["{" + S1 + "}"]

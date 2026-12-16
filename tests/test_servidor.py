@@ -1,5 +1,6 @@
 """Capa A2A de CU-04: el orquestador como servidor del coordinador, por HTTP real (D-87, D-127, D-128)."""
 
+import asyncio
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -7,11 +8,16 @@ from typing import Any
 import httpx
 import psycopg
 import pytest
+from a2a.server.context import ServerCallContext
+from a2a.server.routes.common import StarletteUser
+from a2a.types.a2a_pb2 import SendMessageRequest
+from google.protobuf.json_format import ParseDict
+from starlette.authentication import SimpleUser
 
 from orquestador import servidor
 from orquestador.peticiones import MEDIA_PETICION, URI_EXTENSION, origen
 from orquestador.rondas import Entorno
-from orquestador.servidor import crear_app, leer_origenes, leer_tokens
+from orquestador.servidor import Manejador, crear_app, leer_origenes, leer_tokens
 from tests.conftest import ServidorHttp, levantar
 from tests.test_cierre import AgenteCierre
 from tests.test_resolucion import sembrar as sembrar_held
@@ -417,3 +423,132 @@ def test_ac_06_21_tras_resolver_la_misma_instancia_cierra_las_sesiones(
         envios = c.execute("SELECT tipo, resultado FROM envios_control").fetchall()
     assert filas == [("CLOSED", "instancia-a")] * 2
     assert envios == [("SESSION_CLOSE", "ENVIADO")] * 4
+
+
+# --- Duplicados en serie (flujo 2a, D-98) ---
+
+
+def resolve_holds(request_id: str, confirm: list[str], release: list[str]) -> Any:
+    return {
+        "message": {
+            "messageId": "r1",
+            "role": "ROLE_USER",
+            "extensions": [URI_EXTENSION],
+            "metadata": {URI_EXTENSION: {"type": "RESOLVE_HOLDS", "sender": COMPRADOR}},
+            "parts": [
+                {
+                    "data": {
+                        "requestId": request_id,
+                        "confirm": confirm,
+                        "release": release,
+                    },
+                    "mediaType": MEDIA_PETICION,
+                }
+            ],
+        }
+    }
+
+
+def sin_procesar(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A partir de aquí, una petición que llegue a validarse contra la base de datos falla."""
+
+    async def no_debe_llamarse(*a: Any) -> Any:
+        raise AssertionError("el duplicado no debía procesarse")
+
+    monkeypatch.setattr(servidor, "recibir_peticion", no_debe_llamarse)
+    monkeypatch.setattr(servidor, "resolver", no_debe_llamarse)
+
+
+@pytest.mark.parametrize("original", ["aceptado", "rechazado"])
+def test_ac_04_18_duplicado_en_serie_devuelve_la_task_original_sin_procesarla(
+    dsn: str,
+    orquestador: str,
+    agentes: ServidorHttp,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+) -> None:
+    """AC-04-18, flujo 2a: la Task en su estado actual, sin validar ni escribir nada."""
+    cfg = config(agentes)
+    if original == "rechazado":
+        cfg["maxTurns"] = 1
+    primera = enviar(orquestador, open_round(cfg))
+    guardada = rpc(orquestador, "GetTask", {"id": primera["id"]}).json()["result"]
+    tablas = ("peticiones", "sesiones", "tareas", "registro_peticiones")
+    antes = [contar(dsn, t) for t in tablas]
+    sin_procesar(monkeypatch)
+
+    segunda = enviar(orquestador, open_round(cfg))
+
+    assert segunda["id"] == primera["id"]
+    assert segunda["status"]["state"] == guardada["status"]["state"]
+    assert [contar(dsn, t) for t in tablas] == antes
+
+
+def test_flujo_2b_mismo_message_id_de_otra_identidad_no_es_duplicado(
+    dsn: str, orquestador: str, agentes: ServidorHttp
+) -> None:
+    """Flujo 2b, D-128: un `sender` que no es la identidad no busca el duplicado."""
+    primera = enviar(orquestador, open_round(config(agentes)))
+    otra = enviar(orquestador, open_round(config(agentes)), token=TOKEN_OTRO)
+    assert otra["id"] != primera["id"]
+    assert otra["status"]["state"] == "TASK_STATE_REJECTED"
+    assert contar(dsn, "registro_peticiones") == 2
+
+
+def test_ac_06_17_duplicado_en_serie_devuelve_la_task_original_sin_procesarla(
+    dsn: str,
+    orquestador: str,
+    agentes: ServidorHttp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC-06-17, flujo 2a: no se vuelve a resolver ni a cerrar nada."""
+    _, request_id, [s0, s1] = sembrar_held(dsn, agentes)
+    agentes.rpc = AgenteCierre(dsn)
+    primera = enviar(orquestador, resolve_holds(request_id, [s0], [s1]))
+    assert primera["status"]["state"] == "TASK_STATE_COMPLETED"
+    antes = contar(dsn, "registro_peticiones")
+    sin_procesar(monkeypatch)
+
+    segunda = enviar(orquestador, resolve_holds(request_id, [s0], [s1]))
+
+    assert segunda == primera
+    assert contar(dsn, "registro_peticiones") == antes
+
+
+def test_resolve_holds_sigue_aunque_el_coordinador_se_desconecte(
+    dsn: str, agentes: ServidorHttp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CU-06: si se cancela la petición a mitad de la resolución, esta termina igual."""
+    _, request_id, [s0, s1] = sembrar_held(dsn, agentes)
+    original = servidor.resolver
+
+    async def lenta(*a: Any) -> Any:
+        await asyncio.sleep(0.3)
+        return await original(*a)
+
+    async def sin_cerrar(*a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(servidor, "resolver", lenta)
+    monkeypatch.setattr(servidor, "cerrar_resuelta", sin_cerrar)
+    manejador = Manejador(Entorno(dsn, "instancia-a", frozenset({origen(agentes.url)})))
+    params = ParseDict(resolve_holds(request_id, [s0], [s1]), SendMessageRequest())
+    contexto = ServerCallContext(
+        user=StarletteUser(SimpleUser(COMPRADOR)),  # como lo construye el SDK
+        requested_extensions={URI_EXTENSION},
+    )
+
+    async def desconectar() -> None:
+        peticion = asyncio.create_task(manejador.on_message_send(params, contexto))
+        await asyncio.sleep(0.1)
+        peticion.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await peticion
+        while manejador.en_curso:
+            await asyncio.gather(*manejador.en_curso)
+
+    asyncio.run(desconectar())
+
+    with psycopg.connect(dsn) as c:
+        estados = [e for (e,) in c.execute("SELECT estado FROM sesiones")]
+    assert estados == ["CLOSING", "CLOSING"]

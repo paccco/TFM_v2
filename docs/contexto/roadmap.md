@@ -8,7 +8,7 @@ Aquí, `AC-cc-nn` es el criterio de aceptación `nn` de la tarjeta `CU-cc`. Cada
 |---|---|---|---|---|
 | — | Preparación | `feature/docs-alineacion`, `feature/setup` | No | pendiente |
 | v0.1.0 | H1 · Negociación de punta a punta | `feature/abrir-ronda`, `feature/turnos`, `feature/cierre-sesion`, `feature/agreement-held`, `feature/resolver-acuerdos`, `feature/e2e-estrategias-fijas` | Sí, la última | publicado |
-| v0.2.0 | H2 · Resto de casos y caminos | `feature/fin-sin-acuerdo`, `feature/rechazos-peticiones`, `feature/reintentos-aborto`, `feature/autocorreccion`, `feature/recuperacion`, `feature/caducidad-plazo`, `feature/varias-sesiones` | Sí, la última | pendiente |
+| v0.2.0 | H2 · Resto de casos y caminos | `feature/fin-sin-acuerdo`, `feature/rechazos-peticiones`, `feature/reintentos-aborto`, `feature/autocorreccion`, `feature/recuperacion`, `feature/caducidad-plazo`, `feature/varias-sesiones` | Sí, la última | publicado |
 | v0.3.0 | H3 · Agentes LangGraph con SLM | Por concretar al aprobar sus CU | Sí, la última | pendiente |
 
 Estados: pendiente · en curso · publicado.
@@ -97,7 +97,7 @@ Cada rama de este hito añade su escenario extremo a extremo con agentes simulad
 - **LaTeX:** `tecnica/` Máquina de estados; `manual/` Leer el resultado.
 
 ### `feature/rechazos-peticiones`
-- **CU y AC:** CU-04 y CU-06. AC-04-14, AC-04-18, AC-04-19; AC-06-10 a AC-06-18, AC-06-22, AC-06-23.
+- **CU y AC:** CU-04 y CU-06. AC-04-14, AC-04-18, AC-04-19, AC-04-32; AC-06-10 a AC-06-18, AC-06-22, AC-06-23, AC-06-25, AC-06-26.
 - **Depende de:** H1.
 - **Pruebas:** una petición por código de rechazo; duplicados en serie y a la vez, con dos conexiones; plazo vencido con un `heldUntil` sembrado.
 - **LaTeX:** `tecnica/` Protocolo (peticiones no válidas); `manual/` Errores visibles.
